@@ -135,6 +135,20 @@ export interface ExcelResult {
   drawn: string | null
 }
 
+/** Every panel of an Excel BOM drawn into one multi-page PDF */
+export interface SetSheet { image_url: string; thumb_url: string; panels: string[] }
+export interface SetResult {
+  ok: boolean
+  errors: string[]
+  /** Panels left out because they have errors */
+  skipped: { name: string; errors: string[] }[]
+  drawing_no?: string
+  page?: string
+  pdf_url?: string
+  excel_url?: string
+  sheets?: SetSheet[]
+}
+
 export interface OptionItem { value: Primitive; label: string }
 export interface AppConfig {
   options: Record<string, unknown> & {
@@ -168,6 +182,8 @@ export interface Message {
   fix?: FixSuggestion
   /** Excel with several panels: one button per panel */
   panels?: { index: number; name: string; error: string | null }[]
+  /** All panels drawn into one PDF: sheet previews + downloads */
+  set?: { pdf_url: string; excel_url: string; page: string; sheets: SetSheet[] }
 }
 
 export interface SavedChatSummary {

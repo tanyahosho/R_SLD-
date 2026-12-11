@@ -147,8 +147,9 @@ def pdf_pages(data: bytes) -> tuple[list[list[dict[str, Any]]], dict[str, str]]:
     pages: list[list[dict[str, Any]]] = []
     sizes: list[tuple[float, float]] = []
     meta: dict[str, Any] = {"size": "A3", "orientation": "landscape"}
+    total = len(doc)
     try:
-        for i in range(min(len(doc), MAX_OCR_PAGES)):
+        for i in range(min(total, MAX_OCR_PAGES)):
             page = doc[i]
             pw, ph = page.get_size()
             if i == 0:
@@ -166,6 +167,7 @@ def pdf_pages(data: bytes) -> tuple[list[list[dict[str, Any]]], dict[str, str]]:
     finally:
         doc.close()
     meta["_sizes"] = sizes
+    meta["_total_pages"] = total
     return pages, meta
 
 

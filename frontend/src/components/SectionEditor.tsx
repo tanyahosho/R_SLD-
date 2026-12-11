@@ -120,11 +120,12 @@ export function SectionEditor({ section, config, twoBus, onSave, onDelete, onClo
         )}
         {draft.type === 'INCOMER' && (
           <div className="grid-2">
-            <Check label="DM + EMS" value={p.mfm} onChange={(v) => setParam('mfm', v)} />
+            <Check label={`DM + ${p.dm_link === 'BMS' ? 'BMS' : 'EMS'}`} value={p.mfm} onChange={(v) => setParam('mfm', v)} />
             <Check label="Ammeter + voltmeter (AS / VS)" value={p.av_meters} onChange={(v) => setParam('av_meters', v)} />
             <Check label="Lamps L1 L2 L3" value={p.lamps} onChange={(v) => setParam('lamps', v)} />
             <Check label="Lightning surge arrestor" value={p.spd} onChange={(v) => setParam('spd', v)} />
             <Check label="IDMTL relays + S/T + T/L" value={p.protection} onChange={(v) => setParam('protection', v)} />
+            <Check label="ZCT + ELR + S/T (earth leakage)" value={p.elr} onChange={(v) => setParam('elr', v)} />
           </div>
         )}
         {draft.type === 'OTHER' && (

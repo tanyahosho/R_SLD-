@@ -176,8 +176,9 @@ def _load_name(text: str, original: str) -> str:
 
 
 def _title(s: str) -> str:
-    keep_upper = re.compile(r"^(?:[A-Z]*DB[\w\-]*|[A-Z]*SB[\w\-]*|MCC[\w\-]*|UPS|AHU|FCU|HVAC|VRF|VRV|AC|A/C|EV|APFC|BMS|"
-                            r"[A-Z0-9]*\d[A-Z0-9\-]*|L\d)$")
+    # board / feeder tags stay as written: "DB.L1.EXT.OGB-1", "SB-2", "DB.L1.M&E-1"
+    keep_upper = re.compile(r"^(?:[A-Z]*DB[\w\-.&]*|[A-Z]*SB[\w\-.&]*|MCC[\w\-.&]*|UPS|AHU|FCU|HVAC|VRF|VRV|AC|A/C|EV|"
+                            r"APFC|BMS|[A-Z0-9.&\-]*\d[A-Z0-9.&\-]*|L\d)$")
     return " ".join(w if keep_upper.match(w.upper()) else w.capitalize() for w in s.split())[:40]
 
 
@@ -375,8 +376,21 @@ def prompt_items(text: str) -> list[Item]:
 # ------------------------------------------------------------------ Excel -> item lines
 
 DESC_HDR = re.compile(r"DESCRIPTION|PARTICULAR|SPECIFICATION|COMPONENT|MATERIAL|\bITEMS?\b|DETAILS|EQUIPMENT", re.I)
+ITEM_HDR = re.compile(r"DESCRIPTION|PARTICULAR|COMPONENT|MATERIAL|\bITEMS?\b|EQUIPMENT", re.I)
+SPEC_HDR = re.compile(r"SPECIFICATION|\bSPECS?\b|\bRATINGS?\b|DETAILS", re.I)
 QTY_HDR = re.compile(r"^\s*(?:QTY|QUANTITY|QNTY|NOS?\.?|NUMBERS?|UNITS?|COUNT|PCS)\b", re.I)
 PANEL_HDR = re.compile(r"PANEL|BOARD|FEEDER\s*NAME|LOCATION|\bDB\b|SECTION", re.I)
+BOARD_HDR = re.compile(r"PANEL|BOARD|\bDB\b", re.I)            # a column that names the board itself
+TAG_HDR = re.compile(r"FEEDER|\bTAG\b|CIRCUIT|DESTINATION|\bLOAD\b", re.I)
+STATUS_HDR = re.compile(r"^\s*STATUS\b", re.I)
+# values of a "Section" column that are parts of one panel (iSLD), not panel names
+PART_WORDS = re.compile(r"^\s*(?:INCOM\w*|OUTGO\w*|OTHERS?|METERING|BUS\s*COUPLER|MOTOR\w*|FEEDERS?)\b", re.I)
+FIELD_RE = re.compile(r"\bFIELD\b|OUTSIDE\s+(?:THE\s+)?(?:BOARD|PANEL)", re.I)
+SHUNT_RE = re.compile(r"SHUNT|\bS\s*/\s*T\b|TRIP\s*(?:COIL|LOCK)|\bT\s*/\s*L\b")
+PROT_RE = re.compile(r"IDMT|\bO\s*/\s*C\b|\bE\s*/\s*F\b|\bDTL\b|OVER\s*-?\s*CURRENT|EARTH\s*FAULT|\bOCR\b|\bEFR\b")
+# breakers / fuses that only serve the board's own control wiring (lamps, meters, SPD back-up)
+CONTROL_RE = re.compile(r"\bCONTROL\b|\bFOR\s+(?:THE\s+)?(?:INDICATOR\s+|INDICATING\s+)?LAMPS?\b|\bBACK\s*-?\s*UP\b|"
+                        r"\bFOR\s+(?:THE\s+)?(?:METERS?|SPD|SURGE)\b", re.I)
 
 
 def _cells(ws: Any) -> list[list[Any]]:
@@ -404,17 +418,63 @@ def _excel_rows(data: bytes, name: str) -> list[tuple[str, list[list[Any]]]]:
     return [(ws.title, _cells(ws)) for ws in wb.worksheets if ws.sheet_state == "visible"]
 
 
-def _find_columns(rows: list[list[Any]]) -> tuple[int, int, int | None, int | None]:
-    """Header row index, description column, quantity column, panel column (None if not there)."""
-    for r, row in enumerate(rows[:25]):
-        heads = [str(v or "").strip() for v in row]
-        desc = next((i for i, h in enumerate(heads) if DESC_HDR.search(h) and not re.search(r"CODE|\bNO\b", h, re.I)), None)
-        if desc is None:
+@dataclass
+class Cols:
+    """Where things are in a BOM sheet. hdr = header row index (-1: no header row)."""
+    hdr: int
+    desc: int
+    qty: int | None = None
+    panel: int | None = None      # board / panel name of each row (several boards in one sheet)
+    spec: int | None = None       # rating / specification written in its own column
+    tag: int | None = None        # feeder / tag: which feeder the row belongs to
+    status: int | None = None     # Firm / Future
+    section: int | None = None    # Incoming / Outgoing / Others (field)
+
+
+def _header_cols(rows: list[list[Any]], r: int) -> Cols | None:
+    heads = [str(v or "").strip() for v in rows[r]]
+    filled = [h for h in heads if h]
+    # a header row has several short names; a title line ("Bill of Materials by board - ...") is not one
+    if len(filled) < 2 or any(len(h) > 40 for h in filled):
+        return None
+    usable = [i for i, h in enumerate(heads) if h and not re.search(r"CODE|\bNO\b", h, re.I)]
+    desc = next((i for i in usable if ITEM_HDR.search(heads[i])), None)
+    if desc is None:
+        desc = next((i for i in usable if DESC_HDR.search(heads[i])), None)
+    if desc is None:
+        return None
+    c = Cols(r, desc)
+    c.qty = next((i for i, h in enumerate(heads) if QTY_HDR.search(h)), None)
+    c.spec = next((i for i in usable if i != desc and SPEC_HDR.search(heads[i])), None)
+    c.status = next((i for i, h in enumerate(heads) if STATUS_HDR.search(h)), None)
+    taken = {desc, c.spec, c.qty, c.status}
+    data = rows[r + 1:]
+
+    def parts_only(i: int) -> bool:
+        vals = [str(row[i]).strip() for row in data if i < len(row) and row[i] not in (None, "")]
+        return bool(vals) and sum(1 for v in vals if PART_WORDS.match(v)) >= 0.8 * len(vals)
+
+    for i, h in enumerate(heads):
+        if i in taken or not h:
             continue
-        qty = next((i for i, h in enumerate(heads) if QTY_HDR.search(h)), None)
-        panel = next((i for i, h in enumerate(heads) if i != desc and PANEL_HDR.search(h)), None)
-        return r, desc, qty, panel
-    # no header: the column with the longest text is the description, a small-number column the qty
+        if re.search(r"SECTION", h, re.I) and parts_only(i):
+            c.section = c.section if c.section is not None else i      # Incoming / Outgoing: parts of a panel
+        elif c.panel is None and BOARD_HDR.search(h) and not parts_only(i):
+            c.panel = i
+        elif c.tag is None and TAG_HDR.search(h):
+            c.tag = i
+    if c.panel is None:   # older sheets: a location / feeder name / section column names the panel
+        c.panel = next((i for i, h in enumerate(heads) if i not in taken and i not in (c.section, c.tag)
+                        and PANEL_HDR.search(h) and not parts_only(i)), None)
+    return c
+
+
+def _find_columns(rows: list[list[Any]]) -> Cols:
+    """The header row and its columns. Without a header row, the column with the longest text is
+    the description and a small-number column the quantity."""
+    found = [c for r in range(min(len(rows), 25)) if (c := _header_cols(rows, r)) is not None]
+    if found:
+        return next((c for c in found if c.qty is not None), found[0])
     width = max((len(r) for r in rows), default=0)
     best, best_len = 0, -1.0
     for c in range(width):
@@ -430,7 +490,7 @@ def _find_columns(rows: list[list[Any]]) -> tuple[int, int, int | None, int | No
         if nums and sum(1 for v in nums if UNIT_QTY.match(str(v))) >= 0.7 * len(nums):
             qty = c
             break
-    return -1, best, qty, None
+    return Cols(-1, best, qty)
 
 
 def _to_qty(v: Any) -> int | None:
@@ -442,49 +502,87 @@ def _to_qty(v: Any) -> int | None:
     return int(m.group(1)) if m and int(m.group(1)) > 0 else None
 
 
-def excel_panels(data: bytes, name: str) -> list[tuple[str, list[Item], list[str]]]:
-    """Excel / CSV BOM -> [(panel name, items, skipped lines)]. A row with a name but no quantity and
-    no description (or a sheet / panel column) starts a new panel."""
-    panels: list[tuple[str, list[Item], list[str]]] = []
-    for sheet, rows in _excel_rows(data, name):
-        if not rows:
-            continue
-        hdr, dcol, qcol, pcol = _find_columns(rows)
+def _cell(cells: list[str], i: int | None) -> str:
+    return cells[i] if i is not None and i < len(cells) else ""
+
+
+def _row_item(desc: str, qty: int | None, tag: str, section: str) -> tuple[Item | None, str]:
+    """One BOM row -> (item to draw, or None) and a note for what is not drawn."""
+    it = classify(desc, qty or 1)
+    shown = f"{qty or 1} × {desc}"
+    if FIELD_RE.search(section):
+        return None, f"Not drawn: {shown} (outside the board)"
+    if it.kind == "breaker" and (CONTROL_RE.search(desc) or (it.btype == "FUSE_SWITCH" and 0 < (it.at or it.af) <= 10)):
+        return None, f"Not drawn: {shown} (control wiring, the BOM adds it by rule)"
+    if re.match(r"\s*OTHER", section, re.I) and it.kind not in ("busbar", "busduct", "enclosure", "note"):
+        return None, f"Not drawn: {shown}"     # enclosure / earth bar rows of the "Others" section are not devices
+    if it.kind == "breaker" and tag:
+        # the feeder / tag column says what the breaker is for, or that it is the incomer
+        extra = " incomer" if re.search(r"\bINCOM\w*|\bI\s*/\s*C\b|\bMAINS?\b", tag, re.I) else f" for {tag}"
+        it = classify(desc + extra, qty or 1)
+    return it, (shown if it.kind == "note" else "")
+
+
+def excel_panels(data: bytes, name: str) -> list[tuple[str, list[Item], list[str], list[str]]]:
+    """Excel / CSV BOM -> [(panel name, items, skipped lines, rows left out on purpose)]. A row with a name but no quantity and
+    no description, or a new value in a board / panel column, starts a new panel. When some sheets
+    list items per board (a Board column), summary sheets (totals, cable schedule, notes) are left out."""
+    sheets = [(sheet, rows, _find_columns(rows)) for sheet, rows in _excel_rows(data, name) if rows]
+    per_board = [s for s in sheets if s[2].hdr >= 0 and s[2].panel is not None and s[2].qty is not None]
+    if per_board:
+        sheets = per_board
+    elif any(s[2].hdr >= 0 for s in sheets):
+        sheets = [s for s in sheets if s[2].hdr >= 0]      # a sheet of plain notes has no header row
+    panels: list[tuple[str, list[Item], list[str], list[str]]] = []
+    for sheet, rows, col in sheets:
         cur_name = re.sub(r"\s*\bBOM\b\s*", " ", sheet, flags=re.I).strip() or Path(name).stem
         cur: list[Item] = []
         skipped: list[str] = []
+        left_out: list[str] = []
         empty_desc = 0
+        future = 0
 
         def close() -> None:
-            nonlocal cur, skipped
+            nonlocal cur, skipped, left_out, future
+            if future:
+                left_out.append(f"{future} row(s) marked Future in the file are drawn like the others.")
             if cur:
-                panels.append((cur_name, cur, skipped))
-            cur, skipped = [], []
+                panels.append((cur_name, cur, skipped, left_out))
+            cur, skipped, left_out, future = [], [], [], 0
 
-        for row in rows[hdr + 1:]:
+        for row in rows[col.hdr + 1:]:
             cells = [("" if v is None else str(v).strip()) for v in row]
             if not any(cells):
                 continue
-            desc = cells[dcol] if dcol < len(cells) else ""
-            qty = _to_qty(row[qcol]) if qcol is not None and qcol < len(row) else None
-            if pcol is not None and pcol < len(cells) and cells[pcol] and cells[pcol] != cur_name and desc:
+            desc = _cell(cells, col.desc)
+            spec = _cell(cells, col.spec)
+            if spec and spec.lower() not in desc.lower():
+                desc = f"{desc} {spec}".strip()
+            qty = _to_qty(row[col.qty]) if col.qty is not None and col.qty < len(row) else None
+            board = _cell(cells, col.panel)
+            if board and board != cur_name and desc:
                 close()
-                cur_name = cells[pcol]
+                cur_name = board
             if not desc:
                 # a panel title row: text in some column, no description, no quantity
-                texts = [c for i, c in enumerate(cells) if c and i != qcol and not re.fullmatch(r"[\d.]+", c)]
+                texts = [c for i, c in enumerate(cells) if c and i != col.qty and not re.fullmatch(r"[\d.]+", c)]
                 if texts and qty is None:
                     close()
                     cur_name = texts[0][:60]
                 elif qty is not None:
                     empty_desc += 1
                 continue
-            if qty is None and qcol is None:
-                q, desc_wo = _qty(desc.upper())
+            if qty is None and col.qty is None:
+                q, _ = _qty(desc.upper())
                 qty = q
-            it = classify(desc, qty or 1)
-            if it.kind == "note":
-                skipped.append(f"{qty or 1} × {desc}")
+            if re.match(r"\s*FUTURE", _cell(cells, col.status), re.I):
+                future += 1
+            it, note = _row_item(desc, qty, _cell(cells, col.tag), _cell(cells, col.section))
+            if it is None:
+                left_out.append(note)
+                continue
+            if note:
+                skipped.append(note)
             cur.append(it)
         close()
         if empty_desc and not panels:
@@ -633,16 +731,23 @@ def build(items: list[Item], meta: Meta, default_name: str = "") -> Built:
     for i, b in enumerate(inc_units):
         k = _kinds(b)
         brk = b.btype if b.btype in ("ACB", "MCCB", "ISOLATOR") else "MCCB" if b.af < 400 else "ACB"
+        all_txt = " ".join([b.text, *(c.text for c in b.children)]).upper()
+        relays = [c.text.upper() for c in b.children if c.kind == "relay"]
+        # a shunt trip / trip lockout on its own belongs to the ZCT + ELR group, not to IDMTL protection
+        only_trip = bool(relays) and all(SHUNT_RE.search(t) and not PROT_RE.search(t) for t in relays)
         params = {"breaker": brk, "rating_a": b.af, "trip_a": min(b.at or b.af, b.af), "poles": poles_for(b),
                   "ct_ratio": _ct_of(b, b.af), "mfm": "meter" in k, "av_meters": bool(k & {"ammeter", "voltmeter", "selector"}),
                   "lamps": "lamp" in k, "spd": "spd" in k or any(p.kind == "spd" for p in panel_items),
-                  "protection": "relay" in k}
+                  "protection": "relay" in k and not only_trip, "elr": "elr" in k,
+                  "dm_link": "BMS" if re.search(r"\bBMS\b", all_txt) and not re.search(r"\bEMS\b", all_txt) else "EMS",
+                  "pole_text": "4P" if re.search(r"\b4\s*P\b|\b4\s*POLES?\b", b.text, re.I) else ""}
         name = "Incomer" if len(inc_units) == 1 else f"Incomer {i + 1}"
         sections.append({"id": next_sid(), "type": "INCOMER", "name": name, "busbar_section": bus_ids[min(i, len(bus_ids) - 1)],
                          "params": params})
-        parts = [p for p, on in (("CT " + params["ct_ratio"], True), ("meter (DM/EMS)", params["mfm"]),
+        parts = [p for p, on in (("CT " + params["ct_ratio"], True), (f"meter (DM/{params['dm_link']})", params["mfm"]),
                                  ("ammeter / voltmeter", params["av_meters"]), ("lamps", params["lamps"]),
-                                 ("surge arrester", params["spd"]), ("protection relays", params["protection"])) if on]
+                                 ("surge arrester", params["spd"]), ("ZCT + ELR", params["elr"]),
+                                 ("protection relays", params["protection"])) if on]
         read_as.append(f"{name}: {b.af}AF/{params['trip_a']}AT {_pole_txt(params['poles'], brk)} {brk}, " + ", ".join(parts))
         if any(c.kind == "ats" for c in b.children):
             notes.append("ATS / changeover listed with the incomer is not drawn as a symbol yet.")
@@ -775,6 +880,14 @@ def options_page_values() -> list[str]:
     return [p["value"] if isinstance(p, dict) else p for p in options()["page_sizes"]]
 
 
+def _merge_notes(notes: list[str]) -> list[str]:
+    """The same note on every feeder (a control fuse per way) is listed once, with how many times."""
+    counts: dict[str, int] = {}
+    for n in notes:
+        counts[n] = counts.get(n, 0) + 1
+    return [n if k == 1 else f"{n} - {k} rows" for n, k in counts.items()]
+
+
 def from_excel(data: bytes, name: str, page: str = "AUTO") -> list[dict[str, Any]]:
     """Every panel in the file -> {name, sld | error, read_as, notes}."""
     panels = excel_panels(data, name)
@@ -782,7 +895,7 @@ def from_excel(data: bytes, name: str, page: str = "AUTO") -> list[dict[str, Any
         raise TextSldError("No item rows were found. The sheet needs a Description (or Inventory Description) "
                            "column and a Qty column.")
     out = []
-    for pname, items, skipped in panels:
+    for pname, items, skipped, left_out in panels:
         meta = Meta(name=pname, page=page)
         if sum(1 for i in items if i.kind == "breaker" and i.role == "coupler") or \
                 sum(i.qty for i in items if i.kind == "breaker" and i.role == "incomer") >= 2:
@@ -790,7 +903,7 @@ def from_excel(data: bytes, name: str, page: str = "AUTO") -> list[dict[str, Any
         try:
             b = build(items, meta, pname)
             out.append({"name": pname, "sld": b.sld.model_dump(), "read_as": b.read_as,
-                        "notes": b.notes, "error": None})
+                        "notes": b.notes + _merge_notes(left_out), "error": None})
         except TextSldError as e:
             out.append({"name": pname, "sld": None, "read_as": [], "notes": skipped, "error": str(e)})
         except Exception as e:  # a pydantic error on an odd sheet: report it on that panel only

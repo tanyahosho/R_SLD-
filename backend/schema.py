@@ -157,12 +157,31 @@ class IncomerParams(_Poles, _Trip):
     av_meters: bool = True
     lamps: bool = True
     spd: bool = True
-    protection: bool = True
+    protection: bool = True        # protection CT + IDMTL O/C + DTL E/F relays + S/T + T/L
+    elr: bool = False              # earth leakage: ZCT + ELR + shunt trip (sub-board incomers)
+    dm_link: str = "EMS"           # the digital meter reports to EMS or BMS
+    pole_text: str = ""            # "" = as components.yaml says; "4P" / "TPN" when the source writes it
 
     @field_validator("breaker")
     @classmethod
     def _brk(cls, v: str) -> str:
         return _check(v, "incomer_breakers", "Incomer breaker")
+
+    @field_validator("dm_link")
+    @classmethod
+    def _link(cls, v: str) -> str:
+        v = (v or "EMS").upper()
+        if v not in ("EMS", "BMS"):
+            raise ValueError(f"Meter link '{v}' is not allowed. Allowed: EMS, BMS")
+        return v
+
+    @field_validator("pole_text")
+    @classmethod
+    def _pole_text(cls, v: str) -> str:
+        v = (v or "").upper()
+        if v not in ("", "4P", "TPN"):
+            raise ValueError(f"Pole text '{v}' is not allowed. Allowed: 4P, TPN")
+        return v
 
     @model_validator(mode="after")
     def _ct(self) -> "IncomerParams":

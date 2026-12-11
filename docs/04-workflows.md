@@ -44,21 +44,50 @@ flowchart LR
 
 ## 4.2 Generate from an Excel BOM
 
-**UI:** "Upload Excel BOM" under the prompt. **Endpoint:** `POST /api/generate/excel`.
-**Code:** `text_sld.py` (Excel path, uses openpyxl).
+**UI:** "Upload Excel BOM" under the prompt. **Endpoints:** `POST /api/generate/excel`, then
+`POST /api/generate/set` for "Draw all panels in one PDF". **Code:** `text_sld.py` (Excel path, uses openpyxl),
+`renderer.py: render_set()`.
 
 ```mermaid
 flowchart LR
-    A["Excel file"] --> B["Read Qty +<br/>Description"]
-    B --> C["Split into panels"]
+    A["Excel file"] --> B["Find the header row<br/>and the columns"]
+    B --> C["Split into panels<br/>by Board column,<br/>title rows or sheets"]
     C --> D["Draw the first panel"]
     C --> E["A button for<br/>each other panel"]
+    C --> F["Draw all panels<br/>in one PDF"]
 ```
 
-**In short:** One Excel file can hold many panels; the first is drawn right away.
+**In short:** One Excel file can hold many panels; the first is drawn right away, and all of them can be drawn into
+one PDF.
 
-The rows under a breaker (CTs, meters, relays) are attached to that breaker. Busbar, busduct and enclosure rows set
-the panel parts.
+How the sheet is read:
+
+- **Header row:** the row with several short column names (a long title line above it is skipped).
+- **Description:** the Item / Description column, joined with a separate Specification / Rating column
+  (`MCCB 4P` + `250AF/250AT` = `MCCB 4P 250AF/250AT`).
+- **Panels:** a Board / Panel / DB column gives each row's board. A Section column holding Incoming / Outgoing / Others
+  is a part of the panel, not a panel name. Without a board column, a row with only a name starts a new panel, and
+  each sheet is a panel.
+- **Feeder / Tag column:** the feeder's load name (`DB.L1.EXT.OGB-1`), or "Incomer" for the incomer.
+- **Summary sheets** (board summary, consolidated BOM, cable schedule, notes) are left out when another sheet lists
+  the items per board.
+- **Not drawn, listed in the notes:** control fuses and MCBs for lamps / meters (the BOM adds them by rule),
+  "Others (field)" items outside the board, enclosure and earth bar rows.
+- The rows under a breaker (CTs, meters, relays) are attached to that breaker. Busbar, busduct and enclosure rows set
+  the panel parts.
+
+**All panels together** (`render_set`): when the Excel file has several panels they are drawn together right after the
+upload, like a consultant's board schedule. Every panel is drawn at one text size and placed left to right, then in
+rows. With page size "Auto" (top bar) every board goes on **one A0 sheet**, with smaller text if needed (half size at
+most). With a chosen page size they go on as many sheets of that size as it takes. A board too wide for a sheet
+wraps into more rows; when everything fits one sheet with room to spare it is drawn larger. Output: one PDF, a JPG
+and a small preview per sheet, and one BOM Excel with every section named by its panel. "Draw all panels together
+again" in the chat redraws them, for example after choosing another page size.
+
+**Incomer layout:** an ACB incomer (or any incomer with ammeter / voltmeter) uses the main switchboard layout
+(`reference_sld/incomer.png`). An MCCB / isolator incomer without ammeter / voltmeter uses the sub-board layout of the
+reference SB boards: surge arrester at the busbar, CT + DM (EMS or BMS), ZCT + ELR + S/T tripping the breaker, the
+breaker, and the lamps below it.
 
 ## 4.3 The generate pipeline (shared by every feature that draws)
 
@@ -122,6 +151,11 @@ flowchart TD
 **How a CAD PDF is read (`pdf_reader.py`):** words, then lines, then labels (lines stacked and left aligned, such as
 `250AF/ 200AT` / `TPN MCCB`), then each label matched through the registry, then the labels grouped into panels
 and sections by position. Labels nothing matched become "Not recognized" notes.
+
+**Many pages, many panels:** up to 60 pages and 150 panels per file are read (a note says so when a file is larger).
+On one sheet, each board is found by its info line (`I.C = 36kA ...`). Boards in several rows are split row by row:
+the border between two rows is the widest empty band of text between them, then each row is split left to right.
+Scanned PDFs are read with OCR for the first 4 pages only (each page takes a while); a note says so.
 
 ## 4.6 Edit PDF
 

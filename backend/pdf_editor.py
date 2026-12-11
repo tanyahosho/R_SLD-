@@ -486,6 +486,8 @@ def _enclosure(word: pymupdf.Rect, paths: list[dict[str, Any]], strict: bool = F
     for r in dists:
         if r < 0.45 * th:
             continue
+        if r > 3 * th:
+            break   # far bigger than a symbol drawn around these letters: scattered line ends, not a ring
         tol = max(0.12 * r, 0.6)
         ring = [(q, p) for q, p in pts if abs(abs(q - c) - r) <= tol]
         sectors = {int(((math.atan2(q.y - c.y, q.x - c.x) + math.pi) / (2 * math.pi)) * 12) % 12 for q, _ in ring}
@@ -615,10 +617,13 @@ def _find(doc_id: str, version: int, doc: pymupdf.Document, pages: list[int], ta
             paths = _paths(doc_id, version, doc, pno)
             ocr = data["source"] != "text"
             found: list[Hit] = []
+            # a device whose name is written BESIDE its body (CT, ZCT, MCCB ...) is never drawn around
+            # its name: its body is found next to the name later (_device_hit), so no enclosure here
+            beside = shape_kind in BODY_BESIDE
             for r, t in cands:
-                shape = _enclosure(r, paths, strict=ocr) if paths else None
-                if shape is not None and one_letter and _holds_other_text(shape.rect, r, data["words"]):
-                    shape = None   # a table cell like "REV. A": a meter holds its letter only
+                shape = _enclosure(r, paths, strict=ocr) if paths and not beside else None
+                if shape is not None and _holds_other_text(shape.rect, r, data["words"]):
+                    shape = None   # a table cell like "REV. A" or a big outline: a symbol holds its own letters only
                 sp = _span_at(data["spans"], r)
                 if shape is None and one_letter:
                     # a lone 'A' outside a symbol is just text; OCR of a scan: only a letter read on its own

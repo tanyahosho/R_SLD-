@@ -31,6 +31,7 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null)
   const [mode, setMode] = useState<Mode>('quick')
   const [excelPanels, setExcelPanels] = useState<ExcelPanel[]>([])
+  const [excelName, setExcelName] = useState('')
   const [wiz, setWiz] = useState<Wiz | null>(null)
   const [history, setHistory] = useState<{ wiz: Wiz; msgCount: number }[]>([])
   const [messages, setMessages] = useState<Message[]>([])
@@ -312,20 +313,66 @@ export default function App() {
         r.readAsDataURL(file)
       })
       const out = await api.excel(file.name, data, pageOverride)
+      const name = file.name.replace(/\.[^.]+$/, '')
       setExcelPanels(out.panels)
+      setExcelName(name)
       const drawn = out.panels.find((p) => p.name === out.drawn && p.sld)
       if (drawn) readPanel(drawn)
       const bad = out.panels.filter((p) => p.error)
       if (out.panels.length > 1) {
         push({
           role: 'assistant',
-          text: `This file has ${out.panels.length} panels. ${drawn ? `${drawn.name} is drawn now.` : ''} Pick another one to draw it:`,
+          text: `This file has ${out.panels.length} panels. ${drawn ? `${drawn.name} is open for editing.` : ''} ` +
+            'All of them are drawn together below; pick one to open it on its own:',
           panels: out.panels.map((p, index) => ({ index, name: p.name, error: p.error })),
         })
       } else if (bad.length) {
         push({ role: 'assistant', tone: 'error', text: `${bad[0].name}: ${bad[0].error}`, list: bad[0].notes.map((n) => `Skipped: ${n}`) })
       }
       if (out.result) applyResult(out.result, 'SLD is ready.')
+      // several panels: draw them all together right away, like the consultant's board schedule
+      const ready = out.panels.filter((p) => p.sld)
+      if (ready.length > 1) await drawSetOf(ready, name)
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Draw these panels into one PDF and show it in the chat. "Auto" page: one big sheet; a chosen page
+   *  size: as many sheets of that size as needed. The caller handles `busy`. */
+  const drawSetOf = async (ready: ExcelPanel[], name: string) => {
+    const out = await api.drawSet(ready.map((p) => p.sld as Sld), pageOverride, name)
+    const skipped = out.skipped.map((s) => `Skipped: ${s.name}: ${s.errors[0] ?? 'it has errors'}`)
+    if (!out.ok || !out.sheets || !out.pdf_url || !out.excel_url) {
+      push({ role: 'assistant', tone: 'error', text: out.errors[0] ?? 'The panels could not be drawn.', list: skipped })
+      return
+    }
+    const drawnCount = out.sheets.reduce((n, s) => n + s.panels.length, 0)
+    const pages = out.sheets.length
+    push({
+      role: 'assistant',
+      tone: 'ok',
+      text: `${drawnCount} panels drawn on ${pages} ${out.page} ${pages === 1 ? 'sheet' : 'sheets'} (drawing ${out.drawing_no}). ` +
+        'Click a sheet to open it at full size.',
+      list: skipped,
+      set: { pdf_url: out.pdf_url, excel_url: out.excel_url, page: out.page ?? '', sheets: out.sheets },
+    })
+  }
+
+  /** "Draw all" button: again, e.g. after choosing another page size in the top bar. */
+  const drawAll = async () => {
+    if (busy) return
+    const ready = excelPanels.filter((p) => p.sld)
+    if (!ready.length) {
+      push({ role: 'assistant', tone: 'error', text: 'Upload the Excel file again to draw its panels.' })
+      return
+    }
+    setBusy(true)
+    push({ role: 'user', text: `Draw all ${ready.length} panels together` })
+    try {
+      await drawSetOf(ready, excelName)
     } catch (e) {
       fail(e)
     } finally {
@@ -524,12 +571,37 @@ export default function App() {
                 {m.list && <ul>{m.list.map((l, i) => <li key={i} className={l.startsWith('Note:') || l.startsWith('Skipped:') ? 'msg-note' : undefined}>{l}</li>)}</ul>}
                 {m.panels && (
                   <div className="msg-panels">
+                    {m.panels.filter((p) => !p.error).length > 1 && (
+                      <button className="chip chip-default msg-draw-all" disabled={busy} onClick={drawAll}
+                        title="Every readable panel in one PDF; small panels share a sheet">
+                        Draw all {m.panels.filter((p) => !p.error).length} panels together again
+                      </button>
+                    )}
                     {m.panels.map((p) => (
                       <button key={p.index} className="chip" disabled={busy || !!p.error} title={p.error ?? `Draw ${p.name}`}
                         onClick={() => drawPanel(p.index)}>
                         {p.name}{p.error ? ' (not readable)' : ''}
                       </button>
                     ))}
+                  </div>
+                )}
+                {m.set && (
+                  <div className="msg-set">
+                    <div className="msg-set-links">
+                      <a className="dl" href={m.set.pdf_url} download>
+                        Download PDF ({m.set.sheets.length} {m.set.sheets.length === 1 ? 'page' : 'pages'})
+                      </a>
+                      <a className="dl" href={m.set.excel_url} download>Download Excel BOM</a>
+                    </div>
+                    <div className="msg-set-sheets">
+                      {m.set.sheets.map((sh, i) => (
+                        <a key={sh.image_url} href={sh.image_url} target="_blank" rel="noreferrer"
+                          title={`Sheet ${i + 1}: ${sh.panels.join(', ')}`}>
+                          <img src={sh.thumb_url} alt={`Sheet ${i + 1} of ${m.set!.sheets.length}`} loading="lazy" />
+                          <span>Sheet {i + 1} · {sh.panels.length} {sh.panels.length === 1 ? 'panel' : 'panels'}</span>
+                        </a>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

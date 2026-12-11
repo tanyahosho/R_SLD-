@@ -837,6 +837,9 @@ p.other-card { border-style: dashed; color: var(--ink-soft); }
 [hidden] { display: none !important; }
 .app > main.main { grid-row: 3; } /* stays in the 1fr row even when the progress bar is hidden */
 
+.cmp-reading { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }
+.cmp-reading .link-btn { flex: none; font-weight: 600; }
+
 .cmp-drop {
   display: flex;
   flex-wrap: wrap;
@@ -883,6 +886,19 @@ p.other-card { border-style: dashed; color: var(--ink-soft); }
 .msg li.msg-note { color: var(--ink-soft); list-style: '– '; }
 .msg-panels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .msg-panels .chip { min-height: 32px; padding: 4px 12px; font-size: var(--step--1); }
+.msg-panels .msg-draw-all { font-weight: 700; flex-basis: 100%; justify-content: center; }
+.msg-set { margin-top: 10px; display: grid; gap: 10px; }
+.msg-set-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.msg-set-sheets { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.msg-set-sheets a {
+  display: grid; gap: 4px;
+  color: var(--ink-soft); text-decoration: none; font-size: var(--step--1);
+}
+.msg-set-sheets img {
+  width: 100%; aspect-ratio: 1.414; object-fit: contain;
+  background: #fff; border: 1px solid var(--plate-edge); border-radius: 6px;
+}
+.msg-set-sheets a:hover img { border-color: var(--ink-soft); }
 .dock-meta { gap: 12px; }
 .dock-excel { margin-right: auto; }
 .dock-excel .link-btn { font-size: var(--step--1); color: var(--phase-b); font-weight: 600; }
@@ -912,10 +928,17 @@ p.other-card { border-style: dashed; color: var(--ink-soft); }
 }
 .cmp-frame-zoomed { display: block; overflow: auto; }
 .cmp-frame-msg { padding: 16px; text-align: center; max-width: 36ch; }
-.cmp-doc-img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
 .cmp-doc-pdf { display: block; width: 100%; height: 100%; border: 0; }
-.cmp-crop-canvas { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; }
-.cmp-frame-zoomed .cmp-crop-canvas { max-width: none; max-height: none; height: auto; }
+/* Zoomable drawing (ZoomPane): the frame scrolls, the drawing is centred while it is smaller than the frame.
+   margin: auto (not justify-content) so a zoomed drawing can be scrolled to its left / top edge too. */
+.zoom-frame { display: flex; overflow: auto; touch-action: pan-x pan-y; overscroll-behavior: contain; }
+.zoom-frame > .cmp-frame-msg { margin: auto; }
+.zoom-content { margin: auto; flex: none; }
+.zoom-in { cursor: grab; }
+.zoom-drag { cursor: grabbing; user-select: none; }
+.zoom-canvas, .zoom-img { display: block; width: 100%; height: 100%; }
+.zoom-img { object-fit: contain; -webkit-user-drag: none; }
+.zoom .zoom-fit { width: auto; padding: 0 8px; font-size: var(--step--1); font-weight: 600; }
 
 /* Zoom: one small control, pushed to the right of the bar */
 .zoom { margin-left: auto; display: inline-flex; align-items: center; border: 1px solid var(--plate-edge); border-radius: 6px; background: var(--plate); }

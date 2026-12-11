@@ -1,14 +1,16 @@
-import type { AppConfig, ChatResult, CompareItem, ExcelResult, CompareTable, FixSuggestion, GenerateResult, Primitive, SavedChat, SavedChatData, SavedChatSummary, Sld, Step, WizardState } from './types'
+import type { AppConfig, ChatResult, CompareItem, ExcelResult, CompareTable, FixSuggestion, GenerateResult, Primitive, SavedChat, SavedChatData, SavedChatSummary, SetResult, Sld, Step, WizardState } from './types'
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response
   try {
     res = await fetch(url, {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     })
-  } catch {
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') throw e   // stopped on purpose: the caller handles it
     throw new Error('Could not reach the server. Is the backend running on port 8000?')
   }
   const data = await res.json().catch(() => ({}))
@@ -45,9 +47,13 @@ export const api = {
   /** Excel / CSV BOM (Qty + Description) -> SLD, read by rules (no AI) */
   excel: (name: string, data: string, page: string) =>
     post<ExcelResult>('/api/generate/excel', { name, data, page: page || 'AUTO' }),
+  /** Several panels -> one multi-page PDF (small panels share a sheet) + one BOM Excel */
+  drawSet: (slds: Sld[], page: string, name: string) =>
+    post<SetResult>('/api/generate/set', { slds, page: page || 'AUTO', name }),
   compare: {
-    read: (name: string, mime: string, data: string) =>
-      post<{ items: CompareItem[] }>('/api/compare/read', { name, mime, data }),
+    /** signal: Stop reading (the upload is dropped) */
+    read: (name: string, mime: string, data: string, signal?: AbortSignal) =>
+      request<{ items: CompareItem[] }>('POST', '/api/compare/read', { name, mime, data }, signal),
     run: (items: CompareItem[]) =>
       post<{ items: CompareItem[]; table: CompareTable }>('/api/compare', { items: items.map(slim) }),
     chat: (message: string, items: CompareItem[], past: { role: string; text: string }[]) =>

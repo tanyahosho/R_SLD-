@@ -22,6 +22,7 @@ crash becomes `ok: false` with the reason.
 | POST | `/api/chat` | `{message, sld?}` | `{intent: create / edit / clarify, reply, result, read?}`. Prompt to new SLD, or edit of the current SLD |
 | POST | `/api/generate` | `{sld}` | Generate result (see [07-data-model.md](07-data-model.md#the-generate-result-what-the-frontend-receives)) |
 | POST | `/api/generate/excel` | `{name, data (base64), page}` | One SLD per panel in the file; the first one is generated. Max 20 MB |
+| POST | `/api/generate/set` | `{slds: [...], page, name}` | All panels in one multi-page PDF (small panels share a sheet) + one BOM Excel. Panels with errors are skipped and listed. Page `AUTO`: every panel on one A0 sheet |
 
 ## Wizard / Edit components
 
