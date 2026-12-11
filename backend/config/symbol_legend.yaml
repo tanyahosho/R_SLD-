@@ -1,0 +1,126 @@
+# Reference legend, read from a consultant SLD set ("SLD 3.pdf", sheet BE-0001
+# "Electrical notes and legend" + SLD sheets BE-0102 ... BE-0150).
+# Only the single-line-diagram parts are kept (not lighting / ELV / earthing plan symbols).
+# Zoomed crops of the real symbols: reverse iSLD/reference_sld/*.png
+# Use this as the source of truth when adding new symbols or label formats to renderer.py.
+# This file is documentation only (the code does not read it). The names the app actually reads and
+# the symbol each component is drawn with are in config/components.yaml.
+
+# ---------------------------------------------------------------- device symbols
+# key: id used (or to be used) in the app
+# name: legend description on the reference drawing
+# drawn_as: how the reference draws it, in words
+# in_app: current status in renderer.py
+devices:
+  ACB:          {name: "Coupler / air circuit breaker", drawn_as: "big X across the line; trip arrow from T/L relay; label '1500AF/ 1500AT TPN ACB' stacked right", in_app: yes}
+  MCCB:         {name: "Moulded case circuit breaker", drawn_as: "half-circle bump ')' in the line; dashed trip arrow from ELR; label '63AF/ 63AT TPN MCCB' stacked right", in_app: yes}
+  MCCB_TAPOFF:  {name: "MCCB tap-off unit (rating as shown)", drawn_as: "MCCB symbol on busduct tap-off box", in_app: no}
+  MCB:          {name: "Miniature circuit breaker", drawn_as: "same half-circle bump as MCCB; label '20A TPN MCB' / '20A SPN MCB'", in_app: yes}
+  RCCB:         {name: "Residual current circuit breaker", drawn_as: "half-circle bump with short tail ')-|'; label '40A,4P RCCB (30mA)'", in_app: yes}
+  RCBO:         {name: "MCB with RCD (RCBO)", drawn_as: "breaker + toroid", in_app: yes}
+  FUSE:         {name: "Fuse", drawn_as: "thin rectangle on the line (2A/4A/6A on meter and lamp taps)", in_app: yes}
+  HRC_FUSE_TAPOFF: {name: "HRC fuse tap-off unit (rating as shown)", drawn_as: "fuse in tap-off box", in_app: no}
+  ISOLATOR:     {name: "Isolator (rating as indicated)", drawn_as: "at the load end: small square with a flag on top, label '300A TP ISOL FOR EV CHARGER'; in panel: '630A 4P SWITCH DISCONNECTOR'", in_app: yes}
+  ISOL_SWITCH_FUSE: {name: "Isolator switch fuse", drawn_as: "switch + fuse", in_app: no}
+  CONTACTOR:    {name: "Contactor", drawn_as: "'M' zig-zag in the line with N under it", in_app: yes}
+  ATS:          {name: "Automatic transfer switch", drawn_as: "square box with a change-over switch inside (one pivot, two contacts), 'ATS' beside it", in_app: no}
+  MTS:          {name: "Manual transfer switch", drawn_as: "same box as ATS, 'MTS' beside it; two outgoing legs (normal / E-supply)", in_app: no}
+  CHANGEOVER:   {name: "Change-over switch", drawn_as: "two-way switch", in_app: no}
+  STS:          {name: "Static switch (UPS)", drawn_as: "box 'STS'", in_app: no}
+  GENERATOR:    {name: "AC generator", drawn_as: "circle with G", in_app: yes (supply source)}
+  AMF:          {name: "Automatic mains failure control panel", drawn_as: "box 'AMF'", in_app: no}
+  TRANSFORMER:  {name: "Transformer (TX)", drawn_as: "two circles, tag 'TX4'", in_app: yes}
+  ISO_TX:       {name: "Isolation transformer 400V:400V", drawn_as: "two circles, 'ISO TX 20kVA 400V:400V'", in_app: no}
+  UPS:          {name: "UPS with bypass + maintenance bypass panel", drawn_as: "box with rectifier/inverter, STS, BFP", in_app: no}
+  CT:           {name: "Current transformer", drawn_as: "'3'-shaped coil beside the line; label '1500/5A CT CL0.5 15VA' (metering) or '4x1500/5A CT CL 5P 10. 15VA' (protection)", in_app: yes}
+  ZCT:          {name: "Zero phase current transformer", drawn_as: "'<<' zig-zag beside the line, marked ZCT, wired to ELR box", in_app: yes}
+  VT:           {name: "Voltage transformers, 2 x 1Ph 'vee' connected", drawn_as: "transformer symbol", in_app: no}
+  AMMETER:      {name: "Ammeter", drawn_as: "circle with A, range '0-1500A', via AS selector + 2A fuse", in_app: yes}
+  VOLTMETER:    {name: "Voltmeter", drawn_as: "circle with V, range '0-500V', via VS selector + 2A fuse", in_app: yes}
+  AS_VS:        {name: "Selector switch (ammeter AS / voltmeter VS)", drawn_as: "small circle with a slash", in_app: yes}
+  DM:           {name: "Digital meter / power analyser", drawn_as: "box DM with a lid line, small EMS box on its left, fed from CT + 2A fuse", in_app: yes}
+  PQM:          {name: "Power quality meter", drawn_as: "box 'PQM'", in_app: no}
+  KWH:          {name: "Kilowatt hour meter", drawn_as: "box with lid line, 'KWh'", in_app: no}
+  ELR:          {name: "Earth leakage relay", drawn_as: "box ELR, input from ZCT, dashed arrow to the MCCB bump", in_app: yes}
+  IDMTL:        {name: "IDMTL overcurrent relay", drawn_as: "square split by a diagonal, O and C; 'IDMTL' above", in_app: yes}
+  IDMTL_DTL:    {name: "IDMTL/DTL earth fault relay", drawn_as: "square split by a diagonal, E and F; 'IDMTL/DTL' above", in_app: yes}
+  TL:           {name: "Time lag device", drawn_as: "box T/L, arrow to the breaker", in_app: yes}
+  ST:           {name: "Shunt trip relay", drawn_as: "box S/T", in_app: yes}
+  OVUV:         {name: "Over / under voltage relay", drawn_as: "two diagonal-split squares U/V and O/V", in_app: no}
+  REF:          {name: "Restricted earth fault protection", drawn_as: "box 'REF'", in_app: no}
+  PWT:          {name: "Pilot wire protection relay", drawn_as: "box 'PW'", in_app: no}
+  PFTD:         {name: "Power factor transducer", drawn_as: "box 'PFTD'", in_app: no}
+  INDICATOR_LIGHTS: {name: "Indicator lights", drawn_as: "three circles with X (lamp), L1 L2 L3 above, joined, with 2A fuse to the line", in_app: yes}
+  SPD:          {name: "Lightning surge arrestor (CL 1 / CL 2 / T2)", drawn_as: "switch, then box with X, then earth bars; label to the right", in_app: yes}
+  BMS:          {name: "BMS interface / monitoring point", drawn_as: "small box 'BMS'", in_app: no}
+  EMS:          {name: "Power monitoring system", drawn_as: "box 'EMS'", in_app: no}
+  ITB:          {name: "Lighting control: interface terminal box with contactors C1..Cn + bypass switch", drawn_as: "box 'ITB'", in_app: no}
+  EARTH:        {name: "Earth, general symbol", drawn_as: "vertical line + three shrinking horizontal bars", in_app: no}
+  CABLE_END:    {name: "Cable end c/w termination kit", drawn_as: "small downward triangle on the line", in_app: no}
+  QAFMES:       {name: "Quick acting fault making earth switch", drawn_as: "switch to earth", in_app: no}
+  DB_BOARD:     {name: "DB / SB / MCC (board shown as a block on risers)", drawn_as: "DB = rectangle half filled black by a diagonal; SB = rectangle with diagonal; MCC = dashed rectangle with diagonal", in_app: yes (feeder end)}
+  NO_NC:        {name: "Normally open / normally closed contact", drawn_as: "contact symbols", in_app: no}
+  MOTOR:        {name: "Motor", drawn_as: "circle 'M 3~'", in_app: yes}
+
+# ---------------------------------------------------------------- abbreviations
+abbreviations:
+  AF: "Frame rating of the breaker (In)"
+  AT: "Continuous trip setting (Ir). Reference requires 100% Ir = In, written e.g. 630AF/630AT"
+  SPN: "Single pole + neutral"
+  DP: "Double pole"
+  TP: "Triple pole"
+  TPN: "Triple pole + neutral"
+  4P: "Four pole (switched neutral)"
+  ISOL: "Isolator"
+  CPC: "Circuit protective conductor (earth core of the cable)"
+  ECC: "Earth continuity conductor"
+  FR: "Fire rated (cable)"
+  SWA: "Steel wire armoured (cable)"
+  XLPE/PVC: "Cable insulation / sheath"
+  HD: "Hard drawn (copper busbar)"
+  I.C: "Interrupting capacity / fault level of the board, e.g. 65kA"
+  C.L: "Connected load (kW)"
+  M.D: "Maximum demand (kW)"
+  CL0.5: "Metering CT accuracy class 0.5 (15VA or better)"
+  CL 5P10: "Protection CT class 5P10 (15VA or better)"
+  O/C, C: "Overcurrent element"
+  E/F, E: "Earth fault element"
+  F: "Fault / flag"
+  BFP: "Backfeed protection (UPS)"
+  TOU: "Tap-off unit (busduct)"
+  MSB: "Main switchboard"
+  EMSB: "Emergency main switchboard"
+  SSB / ESSB: "Sub-switchboard / emergency sub-switchboard"
+  SB / ESB: "Sub-board / emergency sub-board"
+  DB / EDB / UDB: "Distribution board: normal / emergency / UPS supplied"
+  LDBE / LSBE: "Lift distribution board / lift sub-switchboard"
+  MCC: "Motor control centre"
+  GCP: "Generator control panel"
+  ELC: "Electrical load centre"
+  CEE: "CEE-form industrial socket outlet"
+  SSO: "Switch socket outlet"
+  WP: "Weatherproof IP65"
+
+# ---------------------------------------------------------------- label conventions seen
+labels:
+  breaker:      "630AF/\\n630AT\\nTPN\\nMCCB          (frame / trip / poles / type, stacked)"
+  acb:          "5000AF/\\n5000AT\\n4P\\nACB"
+  mcb:          "20A\\nSPN\\nMCB"
+  rccb:         "40A,4P RCCB\\n(30mA)            (sensitivity 30mA personnel / 100mA equipment)"
+  isolator:     "63A TPN ISOL  |  630A 4P SWITCH DISCONNECTOR"
+  metering_ct:  "630/5A\\nCT CL0.5\\n15VA"
+  prot_ct:      "4x630/5A CT\\nCL 5P 10.\\n15VA"
+  busbar:       "5000A HD COPPER BUSBARS AT CURRENT DENSITY OF <1.55A/sqmm (65kA, 1SEC)"
+  board_data:   "I.C = 65kA / C.L = 1200kW / M.D = 1200kW  (box at bottom-left of each board)"
+  cable:        "4 x 1C x 95mm2 XLPE/PVC + 50mm2 CPC ON TRAY  (written along the outgoing line)"
+  circuit_ref:  "DB-3-1-R1 = board / floor / circuit / phase; L1/S1 lighting, L1/P1 power"
+  busduct:      "400A TPN BUSDUCT IP55 C/W 50% INTEGRAL EARTH"
+
+# ---------------------------------------------------------------- notes from the legend sheet
+notes:
+  - "All MCCBs with adjustable thermal-magnetic setting."
+  - "Metering CTs class 0.5 15VA or better; protection CTs class 5P10 15VA or better."
+  - "Busbars hard drawn tinned copper, current density not above 1.55A/sqmm."
+  - "Every main switchboard / sub / DB has a lightning surge arrester of the right class."
+  - "Common earth bar in each distribution board; min 50mm clearance around neutral links."
+  - "Indicating lights on DBs are 24V transformer type."

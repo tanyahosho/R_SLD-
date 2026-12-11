@@ -1,0 +1,193 @@
+# All BOM numbers live here. bom_engine.py is pure Python and reads this file.
+
+busbar:
+  current_density:          # A per mm2
+    CU: 1.2
+    AL: 0.8
+  # Standard sizes, smallest first. area = count x width x thickness
+  sizes:
+    - {label: "25x5",     count: 1, width: 25,  thickness: 5}
+    - {label: "25x10",    count: 1, width: 25,  thickness: 10}
+    - {label: "40x10",    count: 1, width: 40,  thickness: 10}
+    - {label: "50x10",    count: 1, width: 50,  thickness: 10}
+    - {label: "63x10",    count: 1, width: 63,  thickness: 10}
+    - {label: "80x10",    count: 1, width: 80,  thickness: 10}
+    - {label: "100x10",   count: 1, width: 100, thickness: 10}
+    - {label: "2x50x10",  count: 2, width: 50,  thickness: 10}
+    - {label: "2x63x10",  count: 2, width: 63,  thickness: 10}
+    - {label: "2x80x10",  count: 2, width: 80,  thickness: 10}
+    - {label: "2x100x10", count: 2, width: 100, thickness: 10}
+    - {label: "2x120x10", count: 2, width: 120, thickness: 10}
+    - {label: "3x100x10", count: 3, width: 100, thickness: 10}
+    - {label: "3x120x10", count: 3, width: 120, thickness: 10}
+    - {label: "4x100x10", count: 4, width: 100, thickness: 10}
+    - {label: "4x120x10", count: 4, width: 120, thickness: 10}
+    - {label: "5x120x10", count: 5, width: 120, thickness: 10}
+    - {label: "6x120x10", count: 6, width: 120, thickness: 10}
+  phase_runs: 3
+  half_neutral_fraction: 0.5
+  support_spacing_m: 0.6
+
+enclosure:
+  material: "CRCA"
+  ip_rating: "IP54"
+  height_mm: 2100
+  depth_mm: 600
+
+incomer:
+  ct_spec: "CL0.5 15VA (metering)"
+  ct_qty: 3
+  acb_accessories:
+    - {item: "Shunt release", spec: "240V AC", qty: 1, unit: "No"}
+    - {item: "Auxiliary contact set", spec: "2NO + 2NC", qty: 1, unit: "Set"}
+  mfm: {item: "Digital meter (DM)", spec: "3Ph, RS485 to EMS", qty: 1, unit: "No"}
+  analog_meters:
+    - {item: "Current transformer", spec: "{ct_primary}/5A, CL1.0 15VA (ammeter)", qty: 3, unit: "No"}
+    - {item: "Ammeter", spec: "96x96, 0-{ct_primary}A", qty: 1, unit: "No"}
+    - {item: "Ammeter selector switch", spec: "R-Y-B-OFF", qty: 1, unit: "No"}
+    - {item: "Voltmeter", spec: "96x96, 0-500V", qty: 1, unit: "No"}
+    - {item: "Voltmeter selector switch", spec: "RY-YB-BR-OFF", qty: 1, unit: "No"}
+  lamps: {item: "Indicator lamp", spec: "L1 / L2 / L3", qty: 3, unit: "No"}
+  control_mcb: {item: "Fuse", spec: "2A, meter / lamp supply", qty: 3, unit: "No"}
+  spd: {item: "Lightning surge arrestor", spec: "Class 2, 4P", qty: 1, unit: "No"}
+  spd_backup_mcb: {item: "SPD backup MCB", spec: "32A 4P C-curve", qty: 1, unit: "No"}
+
+metering:
+  mfm: {item: "Digital meter (DM)", spec: "3Ph, RS485 to EMS", qty: 1, unit: "No"}
+  ammeter:
+    - {item: "Current transformer", spec: "{ct_primary}/5A, CL1.0 15VA (ammeter)", qty: 3, unit: "No"}
+    - {item: "Ammeter", spec: "96x96, 0-{ct_primary}A", qty: 1, unit: "No"}
+    - {item: "Ammeter selector switch", spec: "R-Y-B-OFF", qty: 1, unit: "No"}
+  voltmeter:
+    - {item: "Voltmeter", spec: "96x96, 0-500V", qty: 1, unit: "No"}
+    - {item: "Voltmeter selector switch", spec: "RY-YB-BR-OFF", qty: 1, unit: "No"}
+  ct_spec: "CL0.5 15VA (metering)"
+  ct_qty: 3
+  control_mcb: {item: "Fuse", spec: "2A, meter supply", qty: 3, unit: "No"}
+
+lugs:
+  min_rating_a: 100          # lugs added for devices at or above this rating
+  item: "Cable lug"
+  spec: "Cu, {rating_a}A"
+
+outgoing:
+  mccb_handle: {item: "Rotary handle", spec: "Door mounted, for MCCB {rating_a}A", qty: 1, unit: "No"}
+  din_rail:
+    modules_per_rail: 12
+    modules_per_pole: 1      # MCB / RCCB width per pole
+    item: "DIN rail"
+    spec: "35mm, 12 module"
+  fuse_link: {item: "HRC fuse link", spec: "{rating_a}A"}
+  gland: {item: "Cable gland", spec: "Double compression, brass", qty_per_feeder: 1, unit: "No"}
+
+motor:
+  flc_per_kw: 2.0            # FLC (A) ~ kW x this factor at 415V
+  auto_dol_max_kw: 7.5       # AUTO: DOL up to this kW, Star-Delta above
+  star_delta_mccb_factor: 1.25
+  main_delta_factor: 0.58
+  star_factor: 0.33
+  olr_star_delta_factor: 0.58
+  mpcb_ranges:               # [min, max] A
+    - [0.1, 0.16]
+    - [0.16, 0.25]
+    - [0.25, 0.4]
+    - [0.4, 0.63]
+    - [0.63, 1.0]
+    - [1.0, 1.6]
+    - [1.6, 2.5]
+    - [2.5, 4.0]
+    - [4.0, 6.3]
+    - [6.0, 10.0]
+    - [9.0, 14.0]
+    - [13.0, 18.0]
+    - [17.0, 23.0]
+    - [20.0, 25.0]
+    - [24.0, 32.0]
+  olr_ranges:
+    - [0.4, 0.63]
+    - [0.63, 1.0]
+    - [1.0, 1.6]
+    - [1.6, 2.5]
+    - [2.5, 4.0]
+    - [4.0, 6.0]
+    - [5.5, 8.0]
+    - [7.0, 10.0]
+    - [9.0, 13.0]
+    - [12.0, 18.0]
+    - [17.0, 25.0]
+    - [23.0, 32.0]
+    - [30.0, 40.0]
+    - [37.0, 50.0]
+    - [48.0, 65.0]
+    - [55.0, 70.0]
+    - [63.0, 80.0]
+    - [80.0, 105.0]
+    - [95.0, 120.0]
+    - [110.0, 150.0]
+  contactor_ratings_ac3: [9, 12, 18, 25, 32, 40, 50, 65, 80, 95, 115, 150, 185, 225, 265, 330, 400]
+  mccb_ratings: [16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 320, 400, 630]
+  timer: {item: "Star-delta timer", spec: "0-30 s, 240V AC", qty: 1, unit: "No"}
+  push_buttons:
+    - {item: "Push button", spec: "ON, green, 22.5mm", qty: 1, unit: "No"}
+    - {item: "Push button", spec: "OFF, red, 22.5mm", qty: 1, unit: "No"}
+  lamps:
+    - {item: "LED indication lamp", spec: "ON, green, 22.5mm", qty: 1, unit: "No"}
+    - {item: "LED indication lamp", spec: "OFF, red, 22.5mm", qty: 1, unit: "No"}
+    - {item: "LED indication lamp", spec: "TRIP, amber, 22.5mm", qty: 1, unit: "No"}
+  control_mcb: {item: "Control MCB", spec: "2A 1P C-curve", qty: 1, unit: "No"}
+
+# Devices drawn in the reference consultant style (feeder extras + incomer relays)
+extras:
+  ELR:
+    - {item: "Zero phase CT (ZCT)", spec: "Core balance, to suit {rating_a}A feeder", qty: 1, unit: "No"}
+    - {item: "Earth leakage relay (ELR)", spec: "Adjustable, with shunt trip contact", qty: 1, unit: "No"}
+  METERING:
+    - {item: "Current transformer", spec: "{rating_a}/5A, CL0.5 15VA", qty: 3, unit: "No"}
+    - {item: "Digital meter (DM)", spec: "3Ph, RS485 to EMS", qty: 1, unit: "No"}
+    - {item: "Fuse", spec: "2A, meter supply", qty: 3, unit: "No"}
+  PROTECTION:
+    - {item: "Protection CT", spec: "{rating_a}/5A, CL 5P10 15VA", qty: 4, unit: "No"}
+    - {item: "IDMTL overcurrent relay (O/C)", spec: "3 element", qty: 1, unit: "No"}
+    - {item: "IDMTL/DTL earth fault relay (E/F)", spec: "1 element", qty: 1, unit: "No"}
+    - {item: "Shunt trip (S/T)", spec: "240V AC", qty: 1, unit: "No"}
+    - {item: "Time lag device (T/L)", spec: "Adjustable", qty: 1, unit: "No"}
+  LAMPS:
+    - {item: "Indicator lamp", spec: "L1 / L2 / L3", qty: 3, unit: "No"}
+    - {item: "Fuse", spec: "2A, lamp supply", qty: 3, unit: "No"}
+
+bus_coupler:
+  interlock: {item: "Mechanical interlock kit", spec: "For incomer / coupler", qty: 1, unit: "Set"}
+  lamps: {item: "LED indication lamp", spec: "22.5mm, R / Y / B", qty: 3, unit: "No"}
+
+validation:
+  acb_min_rating_a: 400
+  outgoing_sum_factor: 2.5
+  # Feeders + motors that fit comfortably on one row of the page
+  devices_per_page:
+    A4: 10
+    A3: 16
+    A2: 24
+    A1: 36
+    A0: 52
+
+ct_secondary: "5A"
+
+# Other section — SIMPLE PROVISIONAL LOGIC. Replace with the iSLD tables
+# (AI_COSMOS_DIMENSION, AI_ENCLOSURE_COMPONENT_DIMENSION, AI_BUSBAR_LAYER_STEP) when available.
+other:
+  cosmos_max_incomer_a: 250      # AUTO: Cosmos up to this incomer rating (and no ACB), else columnar
+  cosmos_poles_per_row: 24
+  cosmos_dimensions:             # rows -> H x W x D mm (provisional)
+    - {rows: 1, height_mm: 450, width_mm: 450, depth_mm: 200}
+    - {rows: 2, height_mm: 600, width_mm: 450, depth_mm: 200}
+    - {rows: 3, height_mm: 750, width_mm: 450, depth_mm: 200}
+    - {rows: 4, height_mm: 900, width_mm: 450, depth_mm: 200}
+    - {rows: 5, height_mm: 1050, width_mm: 450, depth_mm: 200}
+    - {rows: 6, height_mm: 1200, width_mm: 450, depth_mm: 200}
+  columnar_height_mm: 2100
+  columnar_depth_mm: 600
+  testing:                       # BOM line per test type (qty = count from the drawing)
+    EF: {item: "Testing – earth fault relay (EF)", unit: "No"}
+    OCR: {item: "Testing – overcurrent relay (OCR)", unit: "No"}
+    EF_OCR: {item: "Testing – EF + OCR relay set", unit: "Set"}
+    ELR: {item: "Testing – earth leakage relay (ELR)", unit: "No"}

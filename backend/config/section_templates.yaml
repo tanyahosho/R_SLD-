@@ -1,0 +1,87 @@
+# Per section type: display name, enclosure width, default params and wizard questions.
+# Question keys:
+#   id        - param name stored in the section
+#   ask       - chat message
+#   input     - single | number | text
+#   options   - key in options.yaml (chips)
+#   default   - default value (string with {rating_a} is formatted)
+#   custom    - true = show "Type your own"
+#   when      - ask only if earlier answers match, e.g. {type: [MCCB]}
+#   same_as   - single chip "Same as frame (<value>A)" taken from this answer
+#   input multi - pick any number of chips (list); none is allowed
+
+INCOMER:
+  default_name: "Incoming"
+  width_mm: 800
+  defaults: {breaker: ACB, rating_a: 800, poles: 4, ct_ratio: "{rating_a}/5A", mfm: true, av_meters: true, lamps: true, spd: true, protection: true}
+  questions:
+    - {id: breaker, ask: "Which incomer breaker?", input: single, options: incomer_breakers}
+    - {id: rating_a, ask: "Incomer frame rating AF (A)?", input: number, options: incomer_ratings, custom: true}
+    - {id: trip_a, ask: "Trip setting AT (A)?", input: number, same_as: rating_a, custom: true, when: {breaker: [ACB, MCCB]}}
+    - {id: poles, ask: "Number of poles?", input: single, options: poles}
+    - {id: ct_ratio, ask: "Metering CT ratio?", input: text, default: "{rating_a}/5A", custom: true}
+    - {id: mfm, ask: "Add a digital meter (DM) with EMS link?", input: single, options: yes_no}
+    - {id: av_meters, ask: "Add ammeter + voltmeter with selector switches (AS / VS)?", input: single, options: yes_no}
+    - {id: lamps, ask: "Add indicator lamps L1 L2 L3?", input: single, options: yes_no}
+    - {id: spd, ask: "Add a lightning surge arrestor (SPD)?", input: single, options: yes_no}
+    - {id: protection, ask: "Add protection relays (IDMTL O/C, IDMTL/DTL E/F, S/T, T/L)?", input: single, options: yes_no, when: {breaker: [ACB, MCCB]}}
+
+METERING:
+  default_name: "Incoming – Metering"
+  width_mm: 400
+  defaults: {mfm: true, ammeter: false, voltmeter: false, ct_ratio: "800/5A"}
+  questions:
+    - {id: mfm, ask: "Add an MFM?", input: single, options: yes_no}
+    - {id: ammeter, ask: "Add an ammeter with selector switch?", input: single, options: yes_no}
+    - {id: voltmeter, ask: "Add a voltmeter with selector switch?", input: single, options: yes_no}
+    - {id: ct_ratio, ask: "CT ratio?", input: text, default: "{rating_a}/5A", custom: true}
+
+OUTGOING:
+  default_name: "Outgoing"
+  width_mm: 600
+  defaults: {}
+  # Asked once per feeder group (loop)
+  questions:
+    - {id: type, ask: "Feeder type?", input: single, options: feeder_types}
+    - {id: rating_a, ask: "Feeder rating (A)? For an MCCB this is the frame AF.", input: number, options: "feeder_ratings.{type}", custom: true}
+    - {id: trip_a, ask: "Trip setting AT (A)?", input: number, same_as: rating_a, custom: true, when: {type: [MCCB]}}
+    - {id: poles, ask: "Number of poles?", input: single, options: poles}
+    - {id: extras, ask: "Extra devices on this feeder? Pick any, or none.", input: multi, options: feeder_extras}
+    - {id: quantity, ask: "How many feeders like this?", input: number, options: quantities, custom: true}
+    - {id: load_name, ask: "Load name?", input: text, options: load_names, custom: true}
+    - {id: load_type, ask: "What is at the end of this feeder?", input: single, options: feeder_ends, default: LOAD}
+
+MOTOR_FEEDER:
+  default_name: "Outgoing – Motors"
+  width_mm: 600
+  defaults: {}
+  questions:
+    - {id: kw, ask: "Motor rating (kW)?", input: number, options: motor_kw, custom: true}
+    - {id: starter, ask: "Starter type? (the starter sits in the pump / motor control panel, CP)", input: single, options: starters, default: AUTO}
+    - {id: extras, ask: "Extra devices on this motor feeder in the panel? Pick any, or none.", input: multi, options: feeder_extras}
+    - {id: quantity, ask: "How many motors like this?", input: number, options: quantities, custom: true}
+    - {id: load_name, ask: "Load name?", input: text, options: load_names, custom: true}
+
+BUS_COUPLER:
+  default_name: "Incoming – Bus Coupler"
+  width_mm: 600
+  defaults: {breaker: ACB, rating_a: 800, poles: 4}
+  questions:
+    - {id: breaker, ask: "Which bus coupler breaker?", input: single, options: bus_coupler_breakers}
+    - {id: rating_a, ask: "Bus coupler frame rating AF (A)?", input: number, options: incomer_ratings, custom: true}
+    - {id: trip_a, ask: "Trip setting AT (A)?", input: number, same_as: rating_a, custom: true, when: {breaker: [ACB, MCCB]}}
+    - {id: poles, ask: "Number of poles?", input: single, options: poles}
+
+# One per panel. Mainbar, busbar, testing and enclosure size are worked out by
+# other.py from the rest of the panel; only these choices are asked.
+OTHER:
+  default_name: "Other"
+  width_mm: 0
+  defaults: {wp_normal: NORMAL, enclosure_type: AUTO, header: false, header_csa: 0, header_qty: 0, header_desc: ""}
+  questions:
+    - {id: wp_normal, ask: "Enclosure: normal (indoor) or weatherproof?", input: single, options: enclosure_wp, default: NORMAL}
+    - {id: enclosure_type, ask: "Enclosure type? Auto picks Cosmos for small DBs and columnar for switchboards.", input: single, options: enclosure_types, default: AUTO}
+    - {id: header, ask: "Busduct header needed?", input: single, options: yes_no}
+    - {id: header_csa, ask: "Busduct header cross-section (mm²)?", input: number, options: header_csa, custom: true, when: {header: [true]}}
+    - {id: header_qty, ask: "How many busduct headers?", input: number, options: quantities, default: 1, custom: true, when: {header: [true]}}
+    - {id: header_desc, ask: "Busduct header description? (optional)", input: text, skip: true, custom: true, when: {header: [true]}}

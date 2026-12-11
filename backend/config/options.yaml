@@ -1,0 +1,148 @@
+# Fixed enums + chip options used by the wizard, schema and LLM.
+# Edit labels freely; edit values only if you also update bom_rules.yaml.
+
+page_sizes:
+  - {value: A4, label: "A4"}
+  - {value: A3, label: "A3"}
+  - {value: A2, label: "A2"}
+  - {value: A1, label: "A1 (594 x 841 mm)"}
+  - {value: A0, label: "A0 (841 x 1189 mm)"}
+
+orientations:
+  - {value: landscape, label: "Landscape"}
+  - {value: portrait, label: "Portrait"}
+
+supply_sources:
+  - {value: TRANSFORMER, label: "Transformer"}
+  - {value: LT_SUPPLY, label: "LT Supply"}
+  - {value: GENERATOR, label: "DG / Generator"}
+
+voltages:
+  - {value: 415V_3PH, label: "415V 3Ph"}
+  - {value: 230V_1PH, label: "230V 1Ph"}
+
+busbar_counts:
+  - {value: 1, label: "1 section"}
+  - {value: 2, label: "2 sections (with bus coupler)"}
+
+busbar_ratings: [100, 200, 250, 400, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000]
+
+materials:
+  - {value: CU, label: "Copper"}
+  - {value: AL, label: "Aluminium"}
+
+neutral_sizes:
+  - {value: FULL, label: "Full neutral"}
+  - {value: HALF, label: "Half neutral"}
+
+# Every panel has 3 sections, as in iSLD: Incoming, Outgoing, Other.
+# Inside them the app keeps finer types (incomer / bus coupler / metering, feeders / motor feeders).
+section_types:
+  - {value: INCOMER, label: "Incomer"}
+  - {value: METERING, label: "Metering"}
+  - {value: OUTGOING, label: "Feeders"}
+  - {value: MOTOR_FEEDER, label: "Motor feeders (to CP)"}
+  - {value: BUS_COUPLER, label: "Bus coupler"}
+  - {value: OTHER, label: "Other"}
+
+# Wizard menu: the 3 panel sections and the kinds inside each
+panel_sections:
+  - {value: INCOMING, label: "Incoming", kinds: [INCOMER, BUS_COUPLER]}
+  - {value: OUTGOING, label: "Outgoing", kinds: [OUTGOING, MOTOR_FEEDER]}
+  - {value: OTHER, label: "Other", kinds: [OTHER]}
+
+# Other section (iSLD: enclosure, mainbar, busbar, busduct header, testing)
+enclosure_wp:
+  - {value: NORMAL, label: "Normal (indoor)"}
+  - {value: WP, label: "Weatherproof"}
+enclosure_types:
+  - {value: AUTO, label: "Auto"}
+  - {value: COSMOS, label: "Cosmos (modular DB)"}
+  - {value: SWITCHBOARD_COLUMNAR, label: "Switchboard columnar"}
+header_csa: [400, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000]
+
+incomer_breakers:
+  - {value: ACB, label: "ACB"}
+  - {value: MCCB, label: "MCCB"}
+  - {value: ISOLATOR, label: "Isolator / switch disconnector"}
+
+incomer_ratings: [400, 630, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000]
+
+feeder_types:
+  - {value: MCCB, label: "MCCB"}
+  - {value: MCB, label: "MCB"}
+  - {value: RCCB, label: "RCCB"}
+  - {value: FUSE_SWITCH, label: "Fuse switch"}
+  - {value: RCBO, label: "RCBO"}
+  - {value: ISOLATOR, label: "Isolator"}
+
+# Rating chips shown per feeder type
+feeder_ratings:
+  MCCB: [63, 100, 125, 160, 200, 250, 400, 630]
+  MCB: [6, 10, 16, 20, 25, 32, 40, 63]
+  RCCB: [25, 40, 63, 80, 100]
+  FUSE_SWITCH: [32, 63, 100, 125, 160, 200, 250, 400, 630]
+  RCBO: [6, 10, 16, 20, 25, 32, 40, 63]
+  ISOLATOR: [20, 32, 40, 63, 100, 125, 250, 400, 630]
+
+# Every device rating that the schema accepts (chips + typed values must be in here
+# or be a positive integer; see schema.py)
+poles: [1, 2, 3, 4]
+
+# Extra devices drawn on a feeder, as on the reference consultant SLDs
+feeder_extras:
+  - {value: ELR, label: "ZCT + ELR (earth leakage)"}
+  - {value: METERING, label: "CT + DM + EMS (metering)"}
+  - {value: PROTECTION, label: "IDMTL/DTL + S/T + T/L (protection relays)"}
+  - {value: LAMPS, label: "Indicator lamps L1 L2 L3"}
+
+# What sits at the top of an outgoing feeder (legend: DB half black, SB diagonal, MCC dashed)
+feeder_ends:
+  - {value: LOAD, label: "Load (arrow)"}
+  - {value: DB, label: "Distribution board (DB)"}
+  - {value: SB, label: "Sub-switchboard (SB)"}
+  - {value: MCC, label: "Motor control centre (MCC)"}
+  - {value: TAG, label: "Tag circle (to another board)"}
+
+starters:
+  - {value: AUTO, label: "Auto"}
+  - {value: DOL, label: "DOL"}
+  - {value: STAR_DELTA, label: "Star-Delta"}
+
+motor_kw: [0.75, 1.5, 2.2, 3.7, 5.5, 7.5, 11, 15, 18.5, 22, 30, 37, 45, 55, 75]
+
+quantities: [1, 2, 3, 4, 5, 6]
+
+load_names: [Lighting, Pump, AC, Motor, Lift, UPS, Spare]
+
+bus_coupler_breakers:
+  - {value: ACB, label: "ACB"}
+  - {value: MCCB, label: "MCCB"}
+
+yes_no:
+  - {value: true, label: "Yes"}
+  - {value: false, label: "No"}
+
+# Portrait width x height in inches (swapped for landscape)
+page_dimensions_in:
+  A4: [8.27, 11.69]
+  A3: [11.69, 16.54]
+  A2: [16.54, 23.39]
+  A1: [23.39, 33.11]
+  A0: [33.11, 46.81]
+
+drawing:
+  dpi: 300                # JPG preview; big pages use less so the picture stays under jpg_max_pixels
+  jpg_max_pixels: 60000000  # the PDF download is vector, sharp at any size
+  drawing_no_prefix: "OL"
+
+limits:
+  max_input_chars: 7000       # Quick mode + chat edits (typed wizard answers stay short)
+  max_sections: 30
+  max_devices_per_section: 120
+
+# Enums where the user may also type their own value ("Type your own").
+# Values typed by the user are stored as UPPER_CASE text and drawn with a
+# generic symbol + the typed name. Enums NOT listed here drive engineering
+# logic (voltage, poles, starter, neutral...) and stay fixed.
+open_enums: [supply_sources, incomer_breakers, bus_coupler_breakers, feeder_types, materials]

@@ -1,0 +1,454 @@
+# Component registry: the ONE place where SLD components, the names people and consultants
+# use for them, and how they are drawn are defined. Read by registry.py and used by:
+#   text_sld.py (prompt / Excel), pdf_reader.py + ocr_reader.py (PDF / scanned drawings),
+#   text_edit.py (prompt edits), pdf_commands.py + pdf_editor.py (Edit PDF), renderer.py, bom_engine.py.
+#
+# To add a new name for an existing component (another consultant's label): add it to `words`.
+# To add a new component: copy a block below and change it. Restart the backend to load changes.
+# Check a label before restarting:   .venv\Scripts\python registry.py check "63AF/ 63AT TPN MCCB"
+# Check the whole file:              .venv\Scripts\python registry.py validate
+#
+# Fields
+#   name              shown to the user
+#   category          breaker | meter | relay | accessory | switch
+#   kind              (not breakers) what the text readers treat it as:
+#                     zct elr ct spd meter ammeter voltmeter selector relay lamp ats
+#                     leave it out for a symbol that only Edit PDF knows (it is then not read from prompts)
+#   words             plain words / phrases, whole words, any case, plural "S" is also accepted.
+#                     "AIR CIRCUIT BREAKER" matches "air circuit breakers" too.
+#   patterns          regular expressions, for labels that plain words cannot describe (E/F, 0-500V, ...)
+#   skip_in_drawings  words / patterns from above that are NOT used when reading a drawing (PDF / OCR),
+#                     because on a drawing they mean something else (a plain "FUSE" is a meter tap fuse)
+#   skip_in_edit_pdf  words that Edit PDF prompts treat as plain text, not as this symbol
+#                     ("remove maximum demand" removes that text, not every ammeter)
+#
+#   breakers only:
+#   shape             acb | bump | rcd | isolator | fuse_switch   (symbol drawn in renderer.py)
+#   label             short name written on the drawing (default: the id)
+#   rating_style      af_at ("250AF/ 200AT")  |  amp ("63A")  |  rcd ("40A,4P")
+#   pole_style        tpn (4 poles written TPN)  |  4p (4 poles written 4P)
+#   bom               extra BOM lines for this breaker: handle | din_rail | fuse_link
+#
+#   symbol            Edit PDF symbol: key (used by the API, do not rename), tokens (text written in /
+#                     next to the symbol on a drawing, used to find it; empty = found by its shape, or
+#                     not findable), shape (how it is drawn when added or replaced, see pdf_symbols.py:
+#                     circle box fuse lamp lamps selector split coil zct spd bump acb isolator meters;
+#                     meters = three meter circles in a row, found only as a row) and
+#                     optional name, lid (meter box lid line), letters (split: O C; lamps: L1 L2 L3),
+#                     label (name written beside it), rating (regular expressions, each matching one whole
+#                     word of the rating text written beside the symbol, like 63AF/ 63AT TPN or 0-1500A:
+#                     Edit PDF erases that text with the symbol; its own label / tokens always count)
+#
+# Order matters for breakers: when a text names two, the one higher in this file wins
+# (RCBO before RCCB and MCB, so "RCBO" is not read as an MCB).
+
+components:
+
+  # ------------------------------------------------------------------ breakers / switching devices
+
+  ACB:
+    name: Air circuit breaker
+    category: breaker
+    words: [ACB, AIR CIRCUIT BREAKER]
+    shape: acb
+    rating_style: af_at
+    pole_style: 4p
+    symbol: {key: acb, shape: acb, label: ACB,
+             rating: &breaker_rating ['\d+(?:\.\d+)?A[FT]?/?,?', '\d+(?:\.\d+)?kA', '\(?\d+mA\)?', 'TPN|TP|SPN|SP|DP|[1-4]P,?',
+                                      '\d+A,\s*\d+P']}
+
+  MCCB:
+    name: Moulded case circuit breaker
+    category: breaker
+    words: [MCCB, MOULDED CASE, MOLDED CASE]
+    shape: bump
+    rating_style: af_at
+    bom: [handle]
+    symbol: {key: mccb, shape: bump, label: MCCB, rating: *breaker_rating}
+
+  RCBO:
+    name: MCB with RCD (RCBO)
+    category: breaker
+    words: [RCBO]
+    shape: rcd
+    symbol: {key: rcbo, shape: bump, label: RCBO, rating: *breaker_rating}
+
+  RCCB:
+    name: Residual current circuit breaker
+    category: breaker
+    words: [RCCB, ELCB, RESIDUAL CURRENT]
+    shape: rcd
+    rating_style: rcd
+    bom: [din_rail]
+    symbol: {key: rccb, shape: bump, label: RCCB, rating: *breaker_rating}
+
+  MCB:
+    name: Miniature circuit breaker
+    category: breaker
+    words: [MCB, MINIATURE CIRCUIT]
+    shape: bump
+    bom: [din_rail]
+    symbol: {key: mcb, shape: bump, label: MCB, rating: *breaker_rating}
+
+  MPCB:
+    name: Motor protection circuit breaker
+    category: breaker
+    words: [MPCB]
+    shape: bump
+    symbol: {key: mpcb, shape: bump, label: MPCB, rating: *breaker_rating}
+
+  FUSE_SWITCH:
+    name: HRC fuse switch
+    category: breaker
+    words: [SFU, FSU, SDF, FUSE]
+    patterns: ['HRC\s*FUSE', 'FUSE\s*SWITCH', 'SWITCH\s*FUSE']
+    skip_in_drawings: [FUSE]
+    skip_in_edit_pdf: [SFU, FSU, SDF]
+    shape: fuse_switch
+    label: HRC FUSE
+    bom: [fuse_link]
+    symbol: {key: fuse, tokens: [FUSE], shape: fuse, name: Fuse, rating: ['\d+(?:\.\d+)?A']}   # Edit PDF: thin box on the wire
+
+  ISOLATOR:
+    name: Isolator / switch disconnector
+    category: switch
+    words: [ISOLATOR, ISOL]
+    patterns: ['\bSWITCH\s*DISC', 'LOAD\s*BREAK\s*SWITCH']
+    skip_in_drawings: [ISOL]        # "63A TPN ISOL" on a drawing is the local isolator at the load, not a panel feeder
+    shape: isolator
+    label: ISOL
+    pole_style: 4p
+    symbol: {key: isolator, shape: isolator, label: ISOL, rating: *breaker_rating}
+
+  # ------------------------------------------------------------------ meters (Edit PDF symbol order follows this file)
+
+  AMMETER:
+    name: Ammeter
+    category: meter
+    kind: ammeter
+    words: [AMMETER, AMP METER, AMPERE METER, AMPS METER, CURRENT METER, AMPMETER, AMPEREMETER, AM, MAXIMUM DEMAND]
+    patterns: ['\bA\s*-?\s*METER', '\b0\s*-\s*\d+\s*A\b']
+    skip_in_edit_pdf: [AM, MAXIMUM DEMAND]
+    symbol: {key: ammeter, tokens: [A], rating: ['0\s*-\s*\d+(?:\.\d+)?k?A']}
+
+  MD_AMMETER:                       # three A circles in a row on one wire (one per phase)
+    name: Maximum demand ammeter
+    category: meter
+    words: [MAXIMUM DEMAND AMMETER, MAX DEMAND AMMETER, MAXIMUM DEMAND METER, MD AMMETER, MDA]
+    symbol: {key: md_ammeter, tokens: [A], shape: meters, rating: ['0\s*-\s*\d+(?:\.\d+)?k?A']}
+
+  VOLTMETER:
+    name: Voltmeter
+    category: meter
+    kind: voltmeter
+    words: [VOLTMETER, VOLT METER, VOLTAGE METER, V METER, VM]
+    patterns: ['\bV\s*-?\s*METER', '\b0\s*-\s*\d+\s*V\b']
+    skip_in_edit_pdf: [VM]
+    symbol: {key: voltmeter, tokens: [V], rating: ['0\s*-\s*\d+(?:\.\d+)?k?V']}
+
+  KWH_METER:
+    name: Energy meter (kWh)
+    category: meter
+    kind: meter
+    words: [KWH, KVAH, ENERGY METER, ENERGY METERING, KWH METER, KILOWATT HOUR METER, UNIT METER]
+    skip_in_edit_pdf: [KVAH, ENERGY METERING]
+    symbol: {key: kwh, tokens: [kWh, KWH, KWh, kwh, Wh], shape: box, lid: true}
+
+  KW_METER:
+    name: kW meter
+    category: meter
+    kind: meter
+    words: [KW METER, POWER METER, WATTMETER, WATT METER]
+    symbol: {key: kw, tokens: [kW, KW], shape: box}
+
+  MFM:
+    name: Multifunction meter (MFM)
+    category: meter
+    kind: meter
+    words: [MFM, MULTIFUNCTION METER, MULTI FUNCTION METER]
+    patterns: ['MULTI\s*-?\s*FUNCTION']
+    symbol: {key: mfm, tokens: [MFM], shape: box}
+
+  PF_METER:
+    name: Power factor meter
+    category: meter
+    words: [POWER FACTOR METER, PF METER, PFM]
+    symbol: {key: pf, tokens: [PF, PFM, cosφ, COSφ, cosΦ], shape: box}
+
+  HZ_METER:
+    name: Frequency meter
+    category: meter
+    words: [FREQUENCY METER, HZ METER, FREQ METER]
+    symbol: {key: hz, tokens: [Hz, HZ, F]}
+
+  AMMETER_SELECTOR:
+    name: Ammeter selector switch
+    category: switch
+    kind: selector
+    words: [AS, ASS, AMMETER SELECTOR SWITCH, AMMETER SELECTOR, AMP SELECTOR SWITCH]
+    skip_in_drawings: [AS]          # "AS PER ..." notes on drawings
+    skip_in_edit_pdf: [AS]          # plain English "as"
+    symbol: {key: as, tokens: [AS, ASS], shape: selector}
+
+  VOLTMETER_SELECTOR:
+    name: Voltmeter selector switch
+    category: switch
+    kind: selector
+    words: [VS, VSS, VOLTMETER SELECTOR SWITCH, VOLTMETER SELECTOR, VOLT SELECTOR SWITCH]
+    skip_in_edit_pdf: [VS]
+    symbol: {key: vs, tokens: [VS, VSS], shape: selector}
+
+  DM:
+    name: Digital meter (DM)
+    category: meter
+    kind: meter
+    words: [DM, DIGITAL METER]
+    symbol: {key: dm, tokens: [DM], shape: box, lid: true}
+
+  EMS:
+    name: EMS meter
+    category: meter
+    kind: meter
+    words: [EMS, EMSDM, EMS METER]
+    skip_in_edit_pdf: [EMSDM]
+    symbol: {key: ems, tokens: [EMS], shape: box, lid: true}
+
+  ELR:
+    name: Earth leakage relay (ELR)
+    category: relay
+    kind: elr
+    words: [ELR, EFR, RCM, EARTH LEAKAGE, EARTH LEAKAGE RELAY]
+    skip_in_edit_pdf: [EFR, RCM, EARTH LEAKAGE]   # written as their own text on drawings, not inside the ELR symbol
+    symbol: {key: elr, tokens: [ELR], shape: box}
+
+  ZCT:
+    name: Zero sequence CT (ZCT)
+    category: accessory
+    kind: zct
+    words: [ZCT, ZOCT, CBCT, CORE BALANCE, ZERO SEQUENCE CT, CORE BALANCE CT]
+    patterns: ['ZCT\b', 'ZERO\s+(?:PHASE|SEQUENCE)']
+    skip_in_edit_pdf: [ZOCT, CORE BALANCE]
+    symbol: {key: zct, tokens: [ZCT], shape: zct}
+
+  CT:
+    name: Current transformer (CT)
+    category: accessory
+    kind: ct
+    words: [CT, CURRENT TRANSFORMER]
+    # drawn three ways (reference_sld/component_symbol_types_*.png): '3' coil beside the wire (type 1,
+    # drawn by Edit PDF), the coil on the wire with a tail (type 2), a small circle on the wire (type 3);
+    # all are found by the 'CT' label written beside them
+    symbol: {key: ct, tokens: [CT], shape: coil,
+             rating: ['(?:\d+\s*[xX]\s*)?\d+/\d+A?', 'CL\.?\s*[\d.]*', '\d+(?:\.\d+)?\s*VA\.?', '5P\d*\.?', '\d+\.?']}
+
+  # ------------------------------------------------------------------ other accessories
+
+  SELECTOR_SWITCH:
+    name: Selector switch
+    category: switch
+    kind: selector
+    patterns: [SELECTOR]
+
+  PQM:
+    name: Power quality meter
+    category: meter
+    kind: meter
+    words: [PQM]
+    patterns: ['POWER\s+(?:QUALITY|ANALY)']
+    symbol: {key: pqm, tokens: [PQM], shape: box, lid: true}
+
+  SPD:
+    name: Surge protection device / surge arrester
+    category: accessory
+    kind: spd
+    words: [SPD, TVSS, LSA, SURGE ARRESTER, SURGE ARRESTOR, LIGHTNING ARRESTER, SURGE PROTECTION]
+    patterns: [SURGE, ARRESTOR, ARRESTER]
+    symbol: {key: spd, shape: spd, label: SPD, rating: ['\d+(?:\.\d+)?kA']}
+
+  IDMTL_RELAY:
+    name: Overcurrent / earth fault relay (IDMTL, DTL)
+    category: relay
+    kind: relay
+    words: [IDMT, IDMTL, DTL, OCR, REF, BEF, RELAY, PROTECTION RELAY, EARTH FAULT]
+    patterns: ['OVER\s*-?\s*CURRENT', '\bE\s*/?\s*F\b', '\bO\s*/?\s*C\b']
+    skip_in_drawings: [RELAY]       # "EARTH LEAKAGE RELAY" on a drawing is an ELR, not a protection relay
+    skip_in_edit_pdf: [OCR, REF, BEF, RELAY]
+    symbol: {key: idmtl, tokens: [IDMTL, IDMT, DTL], shape: split, letters: [O, C], label: IDMTL}
+
+  SHUNT_TRIP:
+    name: Shunt trip (S/T)
+    category: relay
+    kind: relay
+    words: [SHUNT TRIP]
+    patterns: ['\bS\s*/\s*T\b']
+    symbol: {key: st, tokens: [S/T], shape: box}
+
+  TRIP_LOCKOUT:
+    name: Trip lockout relay (T/L)
+    category: relay
+    kind: relay
+    patterns: ['\bT\s*/\s*L\b', 'TRIP\s+LOCK\s*-?OUT']
+
+  INDICATOR_LAMP:
+    name: Indicator lamps
+    category: accessory
+    kind: lamp
+    words: [LAMP, PILOT LAMP, INDICATION, L1, L2, L3, PHASE INDICATING, PHASE INDICATION, PHASE INDICATOR,
+            INDICATING LAMP, INDICATOR LAMP, INDICATION LAMP, INDICATING LIGHT, INDICATOR LIGHT]
+    patterns: ['INDICAT\w*\s+(?:LIGHT|LAMP)', '\bR\s*Y\s*B\b']
+    skip_in_edit_pdf: [L1, L2, L3, INDICATION]
+    symbol: {key: lamps, shape: lamps, letters: [L1, L2, L3], name: Phase indicating lamps}
+
+  ATS:
+    name: Automatic / manual transfer switch
+    category: switch
+    kind: ats
+    words: [ATS, AMF, MTS]
+    patterns: ['AUTO\w*\s+TRANSFER', 'CHANGE\s*-?\s*OVER']
+    symbol: {key: ats, tokens: [ATS], shape: ats, label: ATS, rating: *breaker_rating}
+
+  # ------------------------------------------------------------------ from the user's symbol sheet
+  # reference_sld/component_symbol_types_*.png: each row is one component, the Type 1/2/3/4 columns are
+  # different drawings of the same component. Edit PDF draws Type 1 and finds the others by the same
+  # letters / name. These have no `kind`: only Edit PDF uses them.
+
+  DPM:
+    name: Digital power meter (DPM)
+    category: meter
+    words: [DPM, DIGITAL POWER METER]
+    symbol: {key: dpm, tokens: [DPM], shape: box}
+
+  PMM:
+    name: Power meter 2 (PMM)
+    category: meter
+    words: [PMM, POWER METER 2]
+    symbol: {key: pmm, tokens: [PMM], shape: box}
+
+  BMS:
+    name: BMS
+    category: meter
+    words: [BMS, BUILDING MANAGEMENT SYSTEM]
+    symbol: {key: bms, tokens: [BMS], shape: box}
+
+  DIGITAL_ELR:                      # "D" written before the ELR box
+    name: Digital earth leakage relay
+    category: relay
+    words: [DIGITAL EARTH LEAKAGE RELAY, DIGITAL ELR, D ELR]
+    symbol: {key: delr, tokens: [ELR], shape: box, prefix: D}
+
+  DIGITAL_EF_RELAY:                 # "D" beside a square split by a diagonal, E / F
+    name: Digital earth fault relay
+    category: relay
+    words: [DIGITAL EARTH FAULT RELAY, DIGITAL EF RELAY, DIGITAL E/F RELAY, D E/F RELAY]
+    symbol: {key: defr, tokens: [D], shape: split, letters: [E, F], label: D}
+
+  UV_RELAY:
+    name: Undervoltage relay (UV)
+    category: relay
+    words: [UNDERVOLTAGE RELAY, UNDER VOLTAGE RELAY, UV RELAY, UV]
+    symbol: {key: uv, tokens: [UV], shape: box}
+
+  PILOT_WIRE_RELAY:
+    name: Pilot wire relay (unit protection)
+    category: relay
+    words: [PILOT WIRE RELAY, PILOT WIRE, UNIT PROTECTION, PW]
+    symbol: {key: pw, tokens: [PW], shape: box}
+
+  RELAY_R:                          # circle R on the wire ("relay" alone is the IDMTL relay word)
+    name: Relay (R)
+    category: relay
+    words: [R RELAY, RELAY R, AUXILIARY RELAY, AUX RELAY, GENERAL RELAY]
+    symbol: {key: relay, tokens: [R], shape: circle, aliases: [RELAY]}
+
+  TIME_SWITCH:
+    name: Time switch
+    category: switch
+    words: [TIME SWITCH, TIMER SWITCH, TIMER]
+    symbol: {key: time_switch, tokens: [T], shape: circle}
+
+  ATS_BYPASS:
+    name: ATS c/w 2 way bypass
+    category: switch
+    words: [ATS C/W 2 WAY BYPASS, ATS WITH BYPASS, ATS BYPASS, 2 WAY BYPASS, BYPASS ATS]
+    symbol: {key: ats_bypass, tokens: [BYPASS], shape: ats, label: ATS c/w 2 WAY BYPASS, rating: *breaker_rating}
+
+  INTERLOCK:                        # types: text "M&E INTERLOCK", a bar on a stem, a triangle
+    name: Mechanical & electrical interlock
+    category: switch
+    words: [M&E INTERLOCK, MECHANICAL AND ELECTRICAL INTERLOCK, MECHANICAL & ELECTRICAL INTERLOCK,
+            MECHANICAL INTERLOCK, INTERLOCK]
+    symbol: {key: interlock, tokens: [INTERLOCK], shape: interlock, label: M&E INTERLOCK}
+
+  CONTACTOR:                        # types: bar + two contact circles, contacts + cross, contact with blade
+    name: Contactor
+    category: switch
+    words: [CONTACTOR, CONTRACTOR, MAGNETIC CONTACTOR]
+    symbol: {key: contactor, tokens: [CONTACTOR], shape: contactor, label: CONTACTOR, rating: *breaker_rating}
+
+  TAP_OFF_UNIT:                     # types: small box on the wire, box with a bump inside, box with X
+    name: Tap off unit (TOU)
+    category: accessory
+    words: [TAP OFF UNIT, TAP-OFF UNIT, TAPOFF UNIT, TAP OFF, TOU]
+    symbol: {key: tou, tokens: [TOU], shape: tapoff, label: TOU, rating: *breaker_rating}
+
+  PHOTOCELL:
+    name: Accessories & photocell
+    category: accessory
+    words: [PHOTOCELL, PHOTO CELL, PHOTOCELL SENSOR]
+    symbol: {key: photocell, tokens: [PHOTOCELL], shape: photocell, label: PHOTOCELL}
+
+  TRIP_LIGHT:                       # one lamp (three in a row are the phase indicating lamps)
+    name: Trip light
+    category: accessory
+    words: [TRIP LIGHT, TRIP LAMP, TRIP INDICATOR]
+    symbol: {key: trip_light, shape: lamp}
+
+  SPD_CARTRIDGE:
+    name: Surge arrester with pluggable cartridge
+    category: accessory
+    words: [SURGE ARRESTER WITH PLUGGABLE CARTRIDGE, SURGE ARRESTOR WITH PLUGGABLE CARTRIDGE, PLUGGABLE SURGE ARRESTER,
+            PLUGGABLE SURGE ARRESTOR, PLUGGABLE SPD, PLUGGABLE CARTRIDGE]
+    symbol: {key: spd_cartridge, tokens: [PLUGGABLE], shape: cartridge, label: PLUGGABLE SPD,
+             rating: ['\d+(?:\.\d+)?kA']}
+
+  ESP:
+    name: Electrical surge protector (ESP)
+    category: accessory
+    words: [ESP, ELECTRICAL SURGE PROTECTOR]
+    symbol: {key: esp, tokens: [ESP], shape: box, rating: ['\d+(?:\.\d+)?kA']}
+
+  BI_CONNECTOR:
+    name: BI connector
+    category: accessory
+    words: [BI CONNECTOR, B.I CONNECTOR, B.I. CONNECTOR, BUSBAR INTERCONNECTOR]
+    symbol: {key: bi, tokens: [B.I, BI], shape: dot, label: B.I}
+
+  MCCB_PLUG_IN:
+    name: MCCB c/w plug-in type
+    category: switch
+    words: [MCCB C/W PLUG-IN TYPE, PLUG-IN MCCB, PLUG IN MCCB, PLUGIN MCCB, MCCB PLUG-IN, MCCB PLUG IN]
+    symbol: {key: mccb_plugin, tokens: [PLUG-IN], shape: plugin, label: PLUG-IN MCCB, rating: *breaker_rating}
+
+  MOTORIZED_MCCB:
+    name: Motorized MCCB
+    category: switch
+    words: [MOTORIZED MCCB, MOTORISED MCCB, MOTORIZED BREAKER, MOTORISED BREAKER, MOTOR OPERATED MCCB]
+    symbol: {key: mccb_motor, tokens: [M], shape: motorized, label: MCCB, rating: *breaker_rating}
+
+# Which accessory kinds switch on which feeder extra (options.yaml feeder_extras) when a prompt,
+# an Excel BOM or an edit names them. words / patterns name the whole group in an edit prompt
+# ("add metering to F2").
+feeder_extras:
+  ELR: {kinds: [elr, zct]}
+  METERING: {kinds: [meter, ammeter], patterns: [METER]}
+  PROTECTION: {kinds: [relay], words: [PROTECTION]}
+  LAMPS: {kinds: [lamp], patterns: [INDICAT]}
+
+# Which accessory kinds a drawing label (PDF / OCR) gives to the breaker of its column.
+drawing_tags:
+  ELR: [elr, zct]
+  METERING: [meter]
+  PROTECTION: [relay]
+  LAMPS: [lamp]
+  AV: [ammeter, voltmeter, selector]
+  SPD: [spd]

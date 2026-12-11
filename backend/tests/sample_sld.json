@@ -1,0 +1,17 @@
+{
+  "project": {"name": "Demo Panel", "drawing_no": "OL-20261204-001", "date": "2026-12-04"},
+  "page": {"size": "A4", "orientation": "landscape"},
+  "supply": {"source": "TRANSFORMER", "voltage": "415V_3PH"},
+  "busbar_sections": [{"id": "BS1", "rating_a": 800, "material": "CU", "neutral": "HALF"}],
+  "sections": [
+    {"id": "S1", "type": "INCOMER", "name": "Main Incomer", "busbar_section": "BS1",
+     "params": {"breaker": "ACB", "rating_a": 800, "poles": 4, "ct_ratio": "800/5A", "mfm": true, "lamps": true, "spd": true}},
+    {"id": "S2", "type": "OUTGOING", "name": "Lighting Feeders", "busbar_section": "BS1",
+     "feeders": [{"id": "F1", "type": "MCCB", "rating_a": 100, "poles": 4, "load_name": "Lighting"},
+                 {"id": "F2", "type": "MCCB", "rating_a": 100, "poles": 4, "load_name": "Lighting"},
+                 {"id": "F3", "type": "MCB", "rating_a": 32, "poles": 2, "load_name": "AC"}]},
+    {"id": "S3", "type": "MOTOR_FEEDER", "name": "Pump Starters", "busbar_section": "BS1",
+     "motors": [{"id": "M1", "kw": 15, "starter": "STAR_DELTA", "load_name": "Pump"},
+                {"id": "M2", "kw": 5.5, "starter": "AUTO", "load_name": "Pump"}]}
+  ]
+}

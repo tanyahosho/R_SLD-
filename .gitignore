@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+output/
+__pycache__/
+.venv/
+node_modules/
+frontend/dist/
+
+backend/history/
+backend/pdf_edits/
+backend/logs/

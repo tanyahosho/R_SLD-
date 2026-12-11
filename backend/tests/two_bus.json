@@ -1,0 +1,19 @@
+{
+  "project": {"name": "Two Bus Panel", "drawing_no": "OL-20261204-002", "date": "2026-12-04"},
+  "page": {"size": "A3", "orientation": "landscape"},
+  "supply": {"source": "LT_SUPPLY", "voltage": "415V_3PH"},
+  "busbar_sections": [{"id": "BS1", "rating_a": 1250, "material": "AL", "neutral": "FULL"},
+                      {"id": "BS2", "rating_a": 1250, "material": "AL", "neutral": "FULL"}],
+  "sections": [
+    {"id": "S1", "type": "INCOMER", "busbar_section": "BS1", "params": {"breaker": "ACB", "rating_a": 1250, "poles": 4, "mfm": false}},
+    {"id": "S2", "type": "METERING", "busbar_section": "BS1", "params": {"mfm": true, "ammeter": true, "voltmeter": true, "ct_ratio": "1250/5A"}},
+    {"id": "S3", "type": "OUTGOING", "busbar_section": "BS1", "feeders": [
+      {"id": "F1", "type": "FUSE_SWITCH", "rating_a": 200, "poles": 3, "load_name": "Lift"},
+      {"id": "F2", "type": "RCCB", "rating_a": 63, "poles": 4, "load_name": "UPS"}]},
+    {"id": "S4", "type": "BUS_COUPLER", "busbar_section": "BS1", "params": {"breaker": "ACB", "rating_a": 1250, "poles": 4}},
+    {"id": "S5", "type": "INCOMER", "name": "DG Incomer", "busbar_section": "BS2", "params": {"breaker": "MCCB", "rating_a": 630, "poles": 4, "ct_ratio": "600/5A"}},
+    {"id": "S6", "type": "MOTOR_FEEDER", "busbar_section": "BS2", "motors": [
+      {"id": "M1", "kw": 37, "starter": "AUTO", "load_name": "Chiller"},
+      {"id": "M2", "kw": 3.7, "starter": "DOL", "load_name": "Fan"}]}
+  ]
+}
