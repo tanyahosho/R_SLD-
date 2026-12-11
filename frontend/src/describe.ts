@@ -46,11 +46,12 @@ function paramLines(type: SectionType, p: Record<string, Primitive>): DeviceLine
   }
   if (type === 'INCOMER') {
     if (p.ct_ratio) out.push({ qty: 3, text: `CT ${p.ct_ratio}` })
-    if (p.mfm === true) out.push({ text: 'DM + EMS' })
+    if (p.mfm === true) out.push({ text: `DM + ${p.dm_link === 'BMS' ? 'BMS' : 'EMS'}` })
     if (p.av_meters === true) out.push({ text: 'Ammeter + voltmeter (AS / VS)' })
     if (p.lamps === true) out.push({ qty: 3, text: 'Lamps L1 L2 L3' })
     if (p.spd === true) out.push({ text: 'Lightning surge arrestor' })
     if (p.protection === true) out.push({ text: 'IDMTL O/C + E/F, S/T, T/L' })
+    if (p.elr === true) out.push({ text: 'ZCT + ELR + S/T' })
   }
   if (type === 'OTHER') {
     out.push({ text: `Enclosure: ${ENCL_LABEL[String(p.enclosure_type ?? 'AUTO')] ?? p.enclosure_type}, ${p.wp_normal === 'WP' ? 'weatherproof' : 'normal'}` })

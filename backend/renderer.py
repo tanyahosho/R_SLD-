@@ -109,7 +109,21 @@ def _below_slots(s: Section) -> list[str]:
     """Device slots hanging below the busbar for incomer / metering, top to bottom."""
     p = s.params
     out: list[str] = []
-    if isinstance(p, IncomerParams):
+    if isinstance(p, IncomerParams) and _sub_board(p):
+        # sub-board incomer (reference SB boards): surge arrester at the busbar, then CT + DM,
+        # ZCT + ELR + S/T tripping the breaker, the breaker, and the lamps below it
+        if p.spd:
+            out.append("SPD_TOP")
+        if p.mfm:
+            out.append("DM_R")
+        if p.elr:
+            out.append("ELR")
+        if p.protection:
+            out.append("PROT")
+        out.append("BRK")
+        if p.lamps:
+            out.append("LAMPS_B")
+    elif isinstance(p, IncomerParams):
         if p.av_meters:
             out.append("VMETER")
         elif p.lamps:
@@ -118,6 +132,8 @@ def _below_slots(s: Section) -> list[str]:
             out.append("AMETER")
         if p.mfm:
             out.append("DM")
+        if p.elr:
+            out.append("ELR")
         if p.protection and p.breaker in ("ACB", "MCCB"):
             out.append("PROT")
         out.append("BRK")
@@ -133,7 +149,14 @@ def _below_slots(s: Section) -> list[str]:
     return out
 
 
-BELOW_H = {"VMETER": 1.2, "LAMPS": 1.2, "AMETER": 1.9, "DM": 1.9, "PROT": 2.5, "BRK": BRK_H, "SPD": 1.4, "SOURCE": 2.6}
+BELOW_H = {"VMETER": 1.2, "LAMPS": 1.2, "AMETER": 1.9, "DM": 1.9, "PROT": 2.5, "BRK": BRK_H, "SPD": 1.4, "SOURCE": 2.6,
+           "SPD_TOP": 1.1, "DM_R": 1.9, "ELR": 2.3, "LAMPS_B": 1.2}
+
+
+def _sub_board(p: IncomerParams) -> bool:
+    """An MCCB / isolator incomer without ammeter / voltmeter: drawn like the reference sub boards
+    (SB.L1.02 ...). ACB main switchboard incomers keep the main switchboard layout (incomer.png)."""
+    return p.breaker != "ACB" and not p.av_meters
 
 
 def _below_h(s: Section) -> float:
@@ -306,10 +329,10 @@ def _split_rows_n(sections: list[Section], n_rows: int) -> list[Row]:
 
 # ================================================================== labels
 
-def breaker_label(btype: str, rating: int, trip: int, poles: int) -> str:
+def breaker_label(btype: str, rating: int, trip: int, poles: int, pole_text: str = "") -> str:
     """'250AF/\\n200AT\\nTPN\\nMCCB' (rating_style af_at), '40A,4P\\nRCCB' (rcd), '20A\\nSPN\\nMCB' (amp).
-    Style and name come from config/components.yaml."""
-    pl = pole_label(poles, btype)
+    Style and name come from config/components.yaml; pole_text "4P" / "TPN" overrides how 4 poles are written."""
+    pl = pole_label(poles, btype, pole_text.lower() or None)
     name = registry.drawing_label(btype)
     style = registry.rating_style(btype)
     if style == "af_at":
@@ -378,8 +401,9 @@ class _P:
             self.text(x + 0.35, cy, label, size=0.8, ha="left", va="center")
 
     def zct(self, x: float, cy: float) -> None:
-        """Legend: zero phase CT = '<<' zig-zag just right of the line."""
-        pts = [(x + 0.28, cy + 0.34), (x + 0.06, cy + 0.17), (x + 0.28, cy), (x + 0.06, cy - 0.17), (x + 0.28, cy - 0.34)]
+        """Legend: zero phase CT = two '>' chevrons across the line: points to the right, open side left
+        (the ELR lead meets the middle point on the left), as on the reference drawings."""
+        pts = [(x - 0.12, cy + 0.34), (x + 0.14, cy + 0.17), (x - 0.12, cy), (x + 0.14, cy - 0.17), (x - 0.12, cy - 0.34)]
         self.ax.plot([p[0] for p in pts], [p[1] for p in pts], color=INK, lw=0.8)
         self.text(x + 0.45, cy, "ZCT", size=0.8, ha="left", va="center")
 
@@ -499,15 +523,59 @@ def _breaker(p: _P, x: float, y0: float, btype: str, label: str, dashed: bool = 
     return cy
 
 
-def _dm_group(p: _P, x: float, cy: float, ct_label: str) -> None:
-    """CT coil + DM (with EMS) on the left + 2A fuse supply."""
+def _dm_group(p: _P, x: float, cy: float, ct_label: str, link: str = "EMS") -> None:
+    """CT coil + DM (with EMS / BMS) on the left + 2A fuse supply."""
     p.coil(x, cy, ct_label)
     p.line(x, cy, x - 0.95, cy, lw=0.7)
     p.box(x - 1.5, cy, 1.1, 0.62, "DM", size=0.75, lid=True)
-    p.box(x - 2.45, cy - 0.04, 0.8, 0.45, "EMS", size=0.65, lid=True)
+    p.box(x - 2.45, cy - 0.04, 0.8, 0.45, link, size=0.65, lid=True)
     p.line(x - 1.5, cy - 0.31, x - 1.5, cy - 0.75, lw=0.7)
     p.line(x - 1.5, cy - 0.75, x, cy - 0.75, lw=0.7)
     p.fuse(x - 0.7, cy - 0.75, label="2A")
+
+
+def _dm_group_right(p: _P, x: float, cy: float, ct_label: str, link: str) -> None:
+    """Sub-board incomer metering (reference SB.L1.02): CT coil on the left of the line with its label
+    left of it, DM to the right with its EMS / BMS box, 2A fuse supply under the DM."""
+    r = 0.13
+    for dy in (r, -r):
+        p.ax.add_patch(Arc((x, cy + dy), 2 * r, 2 * r, theta1=90, theta2=270, lw=0.8, color=INK))
+    p.text(x - 0.35, cy, ct_label, size=0.8, ha="right", va="center")
+    p.line(x, cy, x + 0.95, cy, lw=0.7)
+    p.box(x + 1.5, cy, 1.1, 0.62, "DM", size=0.75, lid=True)
+    p.line(x + 2.05, cy, x + 2.35, cy, lw=0.7)
+    p.box(x + 2.75, cy, 0.8, 0.45, link, size=0.65)
+    p.line(x + 1.5, cy - 0.31, x + 1.5, cy - 0.75, lw=0.7)
+    p.line(x + 1.5, cy - 0.75, x, cy - 0.75, lw=0.7)
+    p.fuse(x + 0.7, cy - 0.75, label="2A")
+
+
+def _spd_left(p: _P, x: float, sy: float) -> None:
+    """Lightning surge arrester on the left of the line, next to the busbar (reference SB boards):
+    back-up fuse, the arrester box, earth, and the name to its left."""
+    p.line(x, sy, x - 0.95, sy, lw=0.7)
+    p.fuse(x - 0.5, sy)
+    bx = x - 1.25
+    p.ax.add_patch(Rectangle((bx - 0.16, sy - 0.13), 0.32, 0.26, fill=False, lw=0.7, ec=INK))
+    p.line(bx - 0.16, sy - 0.13, bx + 0.16, sy + 0.13, lw=0.6)
+    p.line(bx - 0.16, sy + 0.13, bx + 0.16, sy - 0.13, lw=0.6)
+    p.line(bx - 0.16, sy, bx - 0.34, sy, lw=0.7)
+    for i, hh in enumerate((0.36, 0.24, 0.12)):
+        p.line(bx - 0.34 - i * 0.1, sy - hh / 2, bx - 0.34 - i * 0.1, sy + hh / 2, lw=0.8)
+    p.text(bx - 0.75, sy, "LIGHTNING SURGE\nARRESTOR (CL 2)", size=0.7, ha="right", va="center")
+
+
+def _incomer_elr(p: _P, x: float, zy: float, brk_y: float) -> None:
+    """ZCT on the incomer line, ELR below-left of it, S/T under the ELR, dashed trip down to the breaker."""
+    p.zct(x, zy)
+    ex = x - 1.3
+    p.line(x - 0.12, zy, ex, zy, lw=0.7)
+    p.line(ex, zy, ex, zy - 0.55, lw=0.7)
+    p.box(ex, zy - 0.77, 0.85, 0.44, "ELR", size=0.65)
+    p.line(ex, zy - 0.99, ex, zy - 1.35, lw=0.7)
+    p.box(ex, zy - 1.55, 0.62, 0.4, "S/T", size=0.6)
+    p.line(ex, zy - 1.75, ex, brk_y, lw=0.7, ls=(0, (3, 2)))
+    p.arrow(ex, brk_y, x - 0.04, brk_y, dashed=True)
 
 
 def _relay_group(p: _P, x: float, cy: float, rating: int, brk_y: float) -> None:
@@ -673,12 +741,22 @@ def _draw_below(p: _P, x: float, bus_y: float, s: Section, sld: SLD, box_bottom:
             p.line(x - 2.25, ay - 0.8, x, ay - 0.8, lw=0.7)
             p.fuse(x - 1.2, ay - 0.8, label="2A")
         elif k == "DM":
-            _dm_group(p, x, y - 0.65, f"{prm.ct_ratio}\nCT CL0.5\n15VA")  # type: ignore[union-attr]
+            _dm_group(p, x, y - 0.65, f"{prm.ct_ratio}\nCT CL0.5\n15VA",  # type: ignore[union-attr]
+                      getattr(prm, "dm_link", "EMS"))
+        elif k == "DM_R":
+            n_ct = 4 if getattr(prm, "poles", 4) == 4 else 3
+            _dm_group_right(p, x, y - 0.75, f"{n_ct}X{prm.ct_ratio} CT\nCL0.5 15VA", prm.dm_link)  # type: ignore[union-attr]
+        elif k == "SPD_TOP":
+            _spd_left(p, x, y - 0.5)
+        elif k == "ELR":
+            _incomer_elr(p, x, y - 0.45, brk_y)
+        elif k == "LAMPS_B":
+            _lamps(p, x, y - h / 2)
         elif k == "PROT":
             _relay_group(p, x, y - 0.75, prm.rating_a, brk_y)  # type: ignore[union-attr]
         elif k == "BRK":
             b: IncomerParams = prm  # type: ignore[assignment]
-            _breaker(p, x, bottom, b.breaker, breaker_label(b.breaker, b.rating_a, b.trip, b.poles))
+            _breaker(p, x, bottom, b.breaker, breaker_label(b.breaker, b.rating_a, b.trip, b.poles, b.pole_text))
         elif k == "SPD":
             sy = y - 0.55
             p.line(x, sy, x + 0.35, sy, lw=0.7)
@@ -800,7 +878,6 @@ def render(sld: SLD, out_path: Path) -> Path:
     box = (pw - 2 * (BORDER_MM + 6) * mm_in, ph - (2 * BORDER_MM + TITLE_H_MM + 12) * mm_in)
     rows = _split_rows(sld, _ordered_sections(sld), box)
 
-    row_h = [TOP_PAD + _top_h(r) + _bot_h(r) for r in rows]
     total_w, total_h = _extent(rows)
 
     fig = plt.figure(figsize=(pw, ph), dpi=dpi, facecolor="white")
@@ -817,10 +894,32 @@ def render(sld: SLD, out_path: Path) -> Path:
     upi = max(total_w / ax_w_in, total_h / ax_h_in)
     fs = max(MIN_FONT, min(MAX_FONT, LABEL_UNITS / upi * 72 * 1.4))
     p = _P(ax, fs)
+    _draw_panel(p, sld, rows)
 
+    span_w, span_h = ax_w_in * upi, ax_h_in * upi
+    off_x = (span_w - total_w) / 2
+    off_y = (span_h - total_h) / 2
+    ax.set_xlim(-off_x, span_w - off_x)
+    ax.set_ylim(-span_h + off_y + 0.5, off_y + 0.5)
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_axis_off()
+
+    _title_block(fig, sld, pw, ph)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=dpi, facecolor="white", format="jpg", pil_kwargs={"quality": 92})
+    # the same drawing as a vector PDF at the real page size (print / CAD markup / Edit PDF)
+    fig.savefig(out_path.with_suffix(".pdf"), facecolor="white", format="pdf")
+    plt.close(fig)
+    return out_path
+
+
+def _draw_panel(p: _P, sld: SLD, rows: list[Row], ox: float = 0.0, oy: float = 0.0) -> None:
+    """Draw one panel's rows with their top-left corner at (ox, oy) in drawing units (y grows upward,
+    so the rows go down from oy). render() draws one panel at (0, 0); render_set() places several."""
+    row_h = [TOP_PAD + _top_h(r) + _bot_h(r) for r in rows]
     bus_ids = [b.id for b in sld.busbar_sections]
     seen_bus: set[str] = set()
-    y_top = 0.0
+    y_top = oy
     for ri, (row, rh) in enumerate(zip(rows, row_h)):
         top_y = y_top - TOP_PAD
         bus_y = top_y - _top_h(row)
@@ -828,9 +927,9 @@ def render(sld: SLD, out_path: Path) -> Path:
         gland_y = top_y - _end_h(row)            # top panel edge: outgoing cables leave the board here
         box_bottom = bus_y - _inner_below(row)   # bottom panel edge: the incomer enters here
         groups = _groups(row)
-        x = 1.0
+        x = ox + 1.0
         # Reference: ONE dash-dot box round the whole board, name at its bottom-left
-        ax.add_patch(Rectangle((x, box_bottom), _row_w(row), gland_y - box_bottom, fill=False, lw=0.7, ec=BOX_COLOR,
+        p.ax.add_patch(Rectangle((x, box_bottom), _row_w(row), gland_y - box_bottom, fill=False, lw=0.7, ec=BOX_COLOR,
                                ls=PANEL_EDGE))
         title = sld.project.name + (" (contd.)" if ri else "")
         p.text(x + 0.35, box_bottom + 0.35, title, size=1.15, ha="left", va="bottom", weight="bold")
@@ -874,18 +973,122 @@ def render(sld: SLD, out_path: Path) -> Path:
 
         y_top = bottom - ROW_GAP
 
-    span_w, span_h = ax_w_in * upi, ax_h_in * upi
-    off_x = (span_w - total_w) / 2
-    off_y = (span_h - total_h) / 2
-    ax.set_xlim(-off_x, span_w - off_x)
-    ax.set_ylim(-span_h + off_y + 0.5, off_y + 0.5)
-    ax.set_aspect("equal", adjustable="box")
-    ax.set_axis_off()
 
-    _title_block(fig, sld, pw, ph)
+# ================================================================== several panels: one PDF, many sheets
+
+SET_FONT = 6.0     # text size (pt) panels are drawn at on a shared sheet: readable when printed
+SET_GAP = 3.0      # drawing units between panels on a sheet
+
+
+def _fit_width(sld: SLD, max_w: float) -> list[Row]:
+    """The panel's rows (its own page's row rule); a board too wide for the sheet wraps into more rows."""
+    sections = _ordered_sections(sld)
+    rows = _split_rows(sld, sections)
+    n = len(rows)
+    total = sum(_n_cols(s) for s in sections)
+    while _extent(rows)[0] > max_w and n < total:
+        n += 1
+        rows = _split_rows_n(sections, n)
+    return rows
+
+
+def _pack(slds: list[SLD], cap_w: float, cap_h: float) -> list[list[tuple[SLD, list[Row], float, float]]]:
+    """Shelf packing in drawing order: left to right, then the next row, then the next sheet.
+    Returns per sheet: (panel, its rows, x, y from the sheet's top-left) in drawing units."""
+    sheets: list[list[tuple[SLD, list[Row], float, float]]] = [[]]
+    x = y = shelf = 0.0
+    for s in slds:
+        rows = _fit_width(s, cap_w)
+        w, h = _extent(rows)
+        if x > 0 and x + w > cap_w:
+            x, y, shelf = 0.0, y + shelf + SET_GAP, 0.0
+        if sheets[-1] and y + h > cap_h:
+            sheets.append([])
+            x = y = shelf = 0.0
+        sheets[-1].append((s, rows, x, y))
+        x += w + SET_GAP
+        shelf = max(shelf, h)
+    return sheets
+
+
+def render_set(slds: list[SLD], out_path: Path, size: str = "A1", orientation: str = "landscape",
+               title: str = "", drawing_no: str = "",
+               one_sheet: bool = False) -> tuple[Path, list[Path], list[list[str]]]:
+    """Several panels on as few sheets as they fit, all at one text size (SET_FONT): small boards sit
+    side by side and in rows on one sheet, more sheets follow when one is full. A board that does not
+    fit a sheet at that size gets a sheet of its own, drawn smaller. one_sheet: shrink the text (to
+    half at most) so every board fits one sheet, as on a consultant's board schedule.
+    Writes one multi-page vector PDF (out_path with .pdf), a JPG per sheet (out_path_p1.jpg ...) and a
+    small preview of each (out_path_p1_s.jpg ...).
+    Returns (pdf, jpgs, panel names per sheet)."""
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    from schema import Page, Project
+
+    page = Page(size=size, orientation=orientation)
+    head = slds[0].model_copy(update={"page": page})
+    pw, ph = _page_inches(head)
+    cfg = options()["drawing"]
+    dpi = min(cfg["dpi"], int(math.sqrt(cfg.get("jpg_max_pixels", 60e6) / (pw * ph))))
+    mm = 1 / 25.4
+    bl, bb = BORDER_MM * mm / pw, BORDER_MM * mm / ph
+    title_h = (TITLE_H_MM + 6) * mm / ph
+    inner = 6 * mm
+    ax_rect = (bl + inner / pw, bb + title_h, 1 - 2 * bl - 2 * inner / pw, 1 - 2 * bb - title_h - inner / ph)
+    ax_w_in, ax_h_in = ax_rect[2] * pw, ax_rect[3] * ph
+    upi_set = LABEL_UNITS * 72 * 1.4 / SET_FONT          # drawing units per inch at SET_FONT
+    cap_w, cap_h = ax_w_in * upi_set, ax_h_in * upi_set  # what one sheet holds at that size
+
+    sheets = _pack(slds, cap_w, cap_h)
+    if one_sheet and len(sheets) > 1:
+        # like a consultant's board schedule: every board on one big sheet, text smaller if it has to be
+        # (down to half of SET_FONT); only a set that still does not fit goes on to more sheets
+        for k in (1.15, 1.3, 1.5, 1.75, 2.0):
+            if len(smaller := _pack(slds, cap_w * k, cap_h * k)) == 1:
+                sheets, upi_set = smaller, upi_set * k
+                break
+    if len(sheets) == 1:
+        # everything fits one sheet: draw it as big as the sheet allows instead of leaving half of it empty
+        for k in (2.0, 1.75, 1.5, 1.3, 1.15):
+            if len(bigger := _pack(slds, cap_w / k, cap_h / k)) == 1:
+                sheets, upi_set = bigger, upi_set / k
+                break
+
+    pdf_path = out_path.with_suffix(".pdf")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=dpi, facecolor="white", format="jpg", pil_kwargs={"quality": 92})
-    # the same drawing as a vector PDF at the real page size (print / CAD markup / Edit PDF)
-    fig.savefig(out_path.with_suffix(".pdf"), facecolor="white", format="pdf")
-    plt.close(fig)
-    return out_path
+    jpgs: list[Path] = []
+    names: list[list[str]] = []
+    with PdfPages(pdf_path) as pdf:
+        for si, sheet in enumerate(sheets, 1):
+            fig = plt.figure(figsize=(pw, ph), dpi=dpi, facecolor="white")
+            fig.add_artist(Rectangle((bl, bb), 1 - 2 * bl, 1 - 2 * bb, transform=fig.transFigure, fill=False,
+                                     lw=1.4, ec=INK))
+            ax = fig.add_axes(ax_rect)
+            ax.set_axis_off()
+            used_w = max(px + _extent(r)[0] for _, r, px, _ in sheet)
+            used_h = max(py + _extent(r)[1] for _, r, _, py in sheet)
+            upi = max(upi_set, used_w / ax_w_in, used_h / ax_h_in)     # only an oversize board is drawn smaller
+            fs = max(MIN_FONT, min(MAX_FONT, LABEL_UNITS / upi * 72 * 1.4))
+            p = _P(ax, fs)
+            for s, rows, px, py in sheet:
+                _draw_panel(p, s, rows, px, -py)
+            span_w, span_h = ax_w_in * upi, ax_h_in * upi
+            off_x = (span_w - used_w) / 2                              # centred across, from the top down
+            ax.set_xlim(-off_x, span_w - off_x)
+            ax.set_ylim(-span_h + 0.5, 0.5)
+            ax.set_aspect("equal", adjustable="box")
+            ax.set_axis_off()
+            sheet_txt = f"sheet {si} of {len(sheets)}" if len(sheets) > 1 else ""
+            name = " - ".join(t for t in (title or head.project.name, sheet_txt) if t)
+            _title_block(fig, head.model_copy(update={"project": Project(
+                name=name, drawing_no=drawing_no or head.project.drawing_no, date=head.project.date)}), pw, ph)
+            jpg = out_path.with_name(f"{out_path.stem}_p{si}.jpg")
+            fig.savefig(jpg, dpi=dpi, facecolor="white", format="jpg", pil_kwargs={"quality": 90})
+            # small preview for the chat (name_pN_s.jpg); the full JPG / PDF are for download and print
+            fig.savefig(jpg.with_name(f"{jpg.stem}_s.jpg"), dpi=max(20, int(1400 / pw)), facecolor="white",
+                        format="jpg", pil_kwargs={"quality": 85})
+            pdf.savefig(fig, facecolor="white")
+            plt.close(fig)
+            jpgs.append(jpg)
+            names.append([s.project.name for s, *_ in sheet])
+    return pdf_path, jpgs, names

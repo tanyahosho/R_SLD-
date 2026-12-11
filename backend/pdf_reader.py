@@ -31,7 +31,7 @@ from schema import SLD, enum_values, options
 log = logging.getLogger("reverse_sld")
 
 MIN_TEXT_CHARS = 20          # fewer characters than this = scanned / image PDF
-MAX_PAGES = 10
+MAX_PAGES = 60               # a full SLD set; later pages are listed in a note
 MAX_DEVICES = 24             # options.yaml limits.max_devices_per_section
 
 # ------------------------------------------------------------------ patterns
@@ -44,7 +44,7 @@ CT_RE = re.compile(r"(?:\d\s*X\s*)?(\d{2,5})\s*/\s*([15])\s*A")
 KW_RE = re.compile(r"(\d{1,3}(?:\.\d{1,2})?)\s*KW\b")
 # Panel info under each panel name: "I.C = 36kA  C.L = 308kW  M.D = 150kW" (one per panel)
 PANEL_INFO_RE = re.compile(r"\bC\s*\.?\s*L\s*\.?\s*=|\bM\s*\.?\s*D\s*\.?\s*=|\bI\s*\.?\s*C\s*\.?\s*=")
-MAX_PANELS = 6
+MAX_PANELS = 150             # boards per file (one A0 sheet can hold 16 or more, a set many more)
 COUPLER_RE = re.compile(r"\bCOUPLER\b|\bB\s*/\s*C\b|\bBUS\s*SECTION")
 BUSBAR_RE = re.compile(r"\bBUS\s*-?\s*BAR")  # no end \b: OCR may glue "BUSBARSAT"
 POLES = [  # longest first
@@ -391,6 +391,7 @@ def read(data: bytes, file_name: str) -> list[tuple[str, SLD, list[str], dict[st
     pages_words: list[list[dict[str, Any]]] = []
     try:
         with pdf:
+            n_all = len(pdf.pages)
             pages = pdf.pages[:MAX_PAGES]
             if not pages:
                 raise NoSldText("image", "The PDF has no pages.")
@@ -406,7 +407,10 @@ def read(data: bytes, file_name: str) -> list[tuple[str, SLD, list[str], dict[st
         raise NoSldText("image", "This PDF has no text, only a picture of the drawing (a scan or an image export).")
     if text.count("(CID:") * 7 > len(text) * 0.3:
         raise NoSldText("garbled", "The text in this PDF uses fonts that cannot be read as letters.")
-    return from_words(pages_words, page_meta, file_name)
+    out = from_words(pages_words, page_meta, file_name)
+    if n_all > MAX_PAGES:
+        out[0][2].append(f"The PDF has {n_all} pages; only the first {MAX_PAGES} were read.")
+    return out
 
 
 def _region(group: list[Label], sizes: list[tuple[float, ...]]) -> dict[str, float] | None:
@@ -491,15 +495,16 @@ def _split_panels(labels: list[Label]) -> list[tuple[str, list[Label]]]:
             name = _panel_name(mine[0], labs) if mine else ""
             groups.append((name, labs))
             continue
-        buckets: list[list[Label]] = [[] for _ in mine]
-        for lab in labs:
-            idx = 0
-            for i, a in enumerate(mine):
-                if lab.x0 >= a.x0 - 2 * a.size:
-                    idx = i
-            buckets[idx].append(lab)
-        for a, bucket in zip(mine, buckets):
-            groups.append((_panel_name(a, labs) or f"Panel {len(groups) + 1}", bucket))
+        for row_anchors, row_labs in _anchor_rows(mine, labs):
+            buckets: list[list[Label]] = [[] for _ in row_anchors]
+            for lab in row_labs:
+                idx = 0
+                for i, a in enumerate(row_anchors):
+                    if lab.x0 >= a.x0 - 2 * a.size:
+                        idx = i
+                buckets[idx].append(lab)
+            for a, bucket in zip(row_anchors, buckets):
+                groups.append((_panel_name(a, labs) or f"Panel {len(groups) + 1}", bucket))
     # Pages that hold no breakers (legend, notes) are not panels; with several panels, a group
     # with only one breaker (a socket or isolator mentioned in the notes) is not a panel either
     counts = [(n, g, sum(1 for lab in g if _breaker(lab) or _motor(lab))) for n, g in groups]
@@ -510,6 +515,41 @@ def _split_panels(labels: list[Label]) -> list[tuple[str, list[Label]]]:
     if len(groups) == 1:
         return [("" if not groups[0][0] or groups[0][0].startswith("Page") else groups[0][0], groups[0][1])]
     return groups
+
+
+def _anchor_rows(anchors: list[Label], labs: list[Label]) -> list[tuple[list[Label], list[Label]]]:
+    """Boards drawn in several rows on one sheet: [(anchors of a row left to right, labels of that row)].
+    Info lines at about the same height are one row (a board in a revision cloud may sit a little
+    lower). The border between two rows is the widest empty band of text between them, so it works
+    whether the name is written at the top or at the bottom of each board. One row: all labels."""
+    if not anchors:
+        return [([], labs)]
+    span = (max(lab.bottom for lab in labs) - min(lab.top for lab in labs)) or 1.0
+    rows: list[list[Label]] = []
+    for a in sorted(anchors, key=lambda a: a.yc):
+        if rows and a.yc - rows[-1][-1].yc <= 0.04 * span:
+            rows[-1].append(a)
+        else:
+            rows.append([a])
+    if len(rows) == 1:
+        return [(sorted(rows[0], key=lambda a: a.x0), labs)]
+    borders: list[float] = []
+    for upper, lower in zip(rows, rows[1:]):
+        lo, hi = max(a.bottom for a in upper), min(a.top for a in lower)
+        inside = sorted((max(lab.top, lo), min(lab.bottom, hi)) for lab in labs
+                        if lab.bottom > lo and lab.top < hi)
+        best, cur = (lo, lo), lo        # widest gap between labels from lo to hi
+        for t, b in inside:
+            if t - cur > best[1] - best[0]:
+                best = (cur, t)
+            cur = max(cur, b)
+        if hi - cur > best[1] - best[0]:
+            best = (cur, hi)
+        borders.append((best[0] + best[1]) / 2)
+    out: list[tuple[list[Label], list[Label]]] = [(sorted(r, key=lambda a: a.x0), []) for r in rows]
+    for lab in labs:
+        out[sum(1 for y in borders if lab.yc > y)][1].append(lab)
+    return out
 
 
 def _panel_name(anchor: Label, labs: list[Label]) -> str:

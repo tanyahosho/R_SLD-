@@ -5,6 +5,7 @@ import type { BomRow, CompareItem, CompareRow, CompareTable, PanelRegion } from 
 // pdf.js is large: load it only when a panel crop is shown
 const PanelCrop = lazy(() => import('./PanelCrop'))
 import { BomTable } from './Workspace'
+import { ZoomPane } from './ZoomPane'
 
 interface Props {
   hidden?: boolean
@@ -31,7 +32,7 @@ const INTRO =
   'Upload 2 or more SLDs to compare them. Each file is one SLD: a PDF with many pages and many panels is still one SLD, ' +
   'and it is compared with the other files, never with its own panels. ' +
   'You can upload drawings (PDF, JPG, PNG) or SLD JSON files from this app. ' +
-  'Drawings are read without AI: PDF text first, else free OCR (a picture can take up to a minute). ' +
+  'Drawings are read without AI: PDF text first, else free OCR for scans and pictures (about a minute per page). ' +
   'When they are read, ask me anything about the differences. For example: "Which SLD has more MCCBs?"'
 
 let nextId = 0
@@ -293,20 +294,36 @@ function DocView({ doc, name, tall, region }: { doc: Doc | null; name: string; t
       </Suspense>
     )
   }
+  if (doc.kind === 'image') return <ImageZoom url={doc.url} name={name} tall={tall} />
   return (
     <div className={`cmp-doc ${tall ? 'cmp-doc-tall' : ''}`}>
       <div className="cmp-doc-bar">
-        <span className="hint">{doc.kind === 'image' ? 'Picture' : 'All pages'}</span>
+        <span className="hint">All pages</span>
         <a className="link-btn" href={doc.url} target="_blank" rel="noreferrer">Open in new tab</a>
       </div>
       <div className="cmp-frame">
-        {doc.kind === 'image' ? (
-          <img className="cmp-doc-img" src={doc.url} alt={`Uploaded drawing ${name}`} />
-        ) : (
-          <iframe className="cmp-doc-pdf" src={doc.url} title={`Uploaded PDF ${name}`} />
-        )}
+        <iframe className="cmp-doc-pdf" src={doc.url} title={`Uploaded PDF ${name}`} />
       </div>
     </div>
+  )
+}
+
+/** An uploaded picture of a drawing, zoomable on its own (Ctrl + wheel / pinch, drag, double-click). */
+function ImageZoom({ url, name, tall }: { url: string; name: string; tall?: boolean }) {
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
+  return (
+    <ZoomPane
+      tall={tall}
+      natural={natural}
+      message={natural ? null : 'Loading the picture…'}
+      barLeft={<>
+        <span className="hint">Picture</span>
+        <a className="link-btn" href={url} target="_blank" rel="noreferrer">Open in new tab</a>
+      </>}
+    >
+      <img className="zoom-img" src={url} alt={`Uploaded drawing ${name}`} draggable={false}
+        onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} />
+    </ZoomPane>
   )
 }
 
@@ -442,9 +459,18 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
     setTable(out.table)
   }
 
-  const addFiles = async (files: File[]) => {
-    if (working || !files.length) return
-    const room = MAX_SLDS - slds.length
+  /* Uploads wait in a queue and are read one after another, so more files can be added while one is
+     being read (a scanned PDF takes about a minute per page). Stop drops the file being read and the queue. */
+  const queue = useRef<File[]>([])
+  const [queued, setQueued] = useState<string[]>([])
+  const running = useRef(false)
+  const abortRef = useRef<AbortController | null>(null)
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+
+  const addFiles = (files: File[]) => {
+    if (!files.length) return
+    const room = MAX_SLDS - sldsRef.current.length - queue.current.length - (running.current ? 1 : 0)
     if (room <= 0) {
       push({ role: 'assistant', tone: 'error', text: `You can compare up to ${MAX_SLDS} SLDs. Remove one first.` })
       return
@@ -453,14 +479,32 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
       push({ role: 'assistant', tone: 'error', text: `Only the first ${room} file(s) were taken (limit ${MAX_SLDS} SLDs).` })
       files = files.slice(0, room)
     }
-    let list = items
-    let sets = slds
+    queue.current.push(...files)
+    setQueued(queue.current.map((f) => f.name))
+    if (!running.current) void readQueue()
+  }
+
+  const stopReading = () => {
+    queue.current = []
+    setQueued([])
+    abortRef.current?.abort()
+  }
+
+  const readQueue = async () => {
+    running.current = true
+    let list = itemsRef.current
+    let sets = sldsRef.current
     const read: string[] = []
-    for (const f of files) {
+    let taken = 0
+    while (queue.current.length) {
+      const f = queue.current.shift() as File
+      setQueued(queue.current.map((q) => q.name))
       setReading(f.name)
+      const ctl = new AbortController()
+      abortRef.current = ctl
       try {
         // One file = one SLD, however many pages or panels it holds
-        const got = (await api.compare.read(f.name, f.type, await toBase64(f))).items
+        const got = (await api.compare.read(f.name, f.type, await toBase64(f), ctl.signal)).items
         if (!got.length) throw new Error(`${f.name}: no panels were found.`)
         const idx = sets.length
         const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name)
@@ -476,13 +520,17 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
         setItems(list)
         setSlds(sets)
         setPickState(sets.map(() => -1))
+        taken += 1
       } catch (e) {
-        push({ role: 'assistant', tone: 'error', text: (e as Error).message })
+        if ((e as Error)?.name === 'AbortError') push({ role: 'assistant', text: `Stopped reading ${f.name}.` })
+        else push({ role: 'assistant', tone: 'error', text: (e as Error).message })
       }
     }
+    abortRef.current = null
+    running.current = false
     setReading(null)
     if (!read.length) return
-    push({ role: 'user', text: `Uploaded ${plural(files.length, 'file')}` })
+    push({ role: 'user', text: `Uploaded ${plural(taken, 'file')}` })
     try {
       setBusy(true)
       await recompare(list, sets.length)
@@ -599,7 +647,16 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
           ))}
           {working && (
             <div className="msg msg-assistant" aria-label="Working">
-              {reading ? <span className="hint">Reading {reading}, all pages… A picture or scanned PDF is read with OCR and can take up to a minute.</span> : <span className="typing"><span /><span /><span /></span>}
+              {reading ? (
+                <div className="cmp-reading">
+                  <span className="hint">
+                    Reading {reading}, all pages… A PDF exported from CAD takes seconds; a scanned PDF or picture is
+                    read with OCR, about a minute per page.
+                    {queued.length > 0 && ` Waiting: ${queued.join(', ')}.`}
+                  </span>
+                  <button className="link-btn" onClick={stopReading}>Stop</button>
+                </div>
+              ) : <span className="typing"><span /><span /><span /></span>}
             </div>
           )}
         </div>
@@ -622,7 +679,9 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
                 addFiles([...(e.target.files ?? [])])
                 e.target.value = ''
               }} />
-            <button className="btn" onClick={() => fileRef.current?.click()} disabled={working || slds.length >= MAX_SLDS}>
+            <button className="btn" onClick={() => fileRef.current?.click()}
+              disabled={slds.length + queued.length + (reading ? 1 : 0) >= MAX_SLDS}
+              title={reading ? 'More files wait in line and are read next' : undefined}>
               Upload SLDs
             </button>
             <span className="hint">or drop files here. One file is one SLD, all its pages included. Up to {MAX_SLDS}.</span>

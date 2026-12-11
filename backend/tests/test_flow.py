@@ -175,6 +175,68 @@ def test_edit_uploaded_sld():
     assert len(build_sld(st).sections) == len(new.sections) - 1
 
 
+def _multi_board_xlsx() -> bytes:
+    """A BOM like a consultant's "BOM by Board" workbook: title row, Board / Section / Item / Specification /
+    Qty / Feeder columns, two boards, and a summary sheet that is not a BOM."""
+    import io
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Board Summary"
+    ws.append(["Building sub boards - summary"])
+    ws.append(["Board", "Location", "Busbar (A)"])
+    ws.append(["SB.1", "L1", 250])
+    ws = wb.create_sheet("BOM by Board")
+    ws.append(["Bill of Materials by board - read from the SLD drawing"])   # a title, not the header row
+    ws.append([])
+    ws.append(["Sr No", "Board", "Section", "Item", "Specification", "Qty", "Unit", "Status", "Feeder / Tag"])
+    rows = [
+        ("SB.1", "Incoming", "MCCB 4P", "250AF/250AT, 36kA", 1, "Incomer"),
+        ("SB.1", "Incoming", "Zero-sequence CT (ZCT)", "For incomer", 1, "Incomer"),
+        ("SB.1", "Incoming", "Shunt trip coil", "For incomer MCCB", 1, "Incomer"),
+        ("SB.1", "Incoming", "Digital meter (DM)", "With BMS interface", 1, "Incomer"),
+        ("SB.1", "Incoming", "Control fuse", "2A", 1, "Incomer - lamps"),
+        ("SB.1", "Outgoing", "MCCB TPN", "63AF/63AT", 1, "DB.L1.EXT.OGB-1"),
+        ("SB.1", "Outgoing", "Earth leakage relay (ELR)", "Outgoing feeder", 1, "DB.L1.EXT.OGB-1"),
+        ("SB.1", "Outgoing", "MCCB TPN", "100AF/100AT", 1, "DB.L1.M&E-1"),
+        ("SB.1", "Others (field)", "Isolator TP", "63A, at the AHU", 1, "AHU-1"),
+        ("SB.2", "Incoming", "MCCB 4P", "160AF/160AT, 25kA", 1, "Incomer"),
+        ("SB.2", "Outgoing", "MCCB TPN", "63AF/63AT", 2, "DB.L2.CA"),
+    ]
+    for i, (board, sec, item, spec, qty, tag) in enumerate(rows, 1):
+        ws.append([i, board, sec, item, spec, qty, "Nos", "Firm", tag])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_excel_multi_board():
+    import text_sld
+    panels = text_sld.from_excel(_multi_board_xlsx(), "SLD_BOM.xlsx")
+    assert [p["name"] for p in panels] == ["SB.1", "SB.2"], [p["name"] for p in panels]   # summary sheet left out
+    sb1 = SLD.model_validate(panels[0]["sld"])
+    inc = next(s for s in sb1.sections if s.type == "INCOMER").params
+    assert (inc.breaker, inc.rating_a, inc.trip_a) == ("MCCB", 250, 250)     # rating from the Specification column
+    # ZCT + shunt trip on the incomer = earth leakage group (not IDMTL protection); "MCCB 4P" stays 4P; DM -> BMS
+    assert inc.elr and not inc.protection and inc.pole_text == "4P" and inc.dm_link == "BMS", inc
+    feeders = [f for s in sb1.sections for f in s.feeders]
+    assert [(f.rating_a, f.load_name) for f in feeders] == [(63, "DB.L1.EXT.OGB-1"), (100, "DB.L1.M&E-1")], feeders
+    notes = " ".join(panels[0]["notes"])
+    assert "Control fuse" in notes and "outside the board" in notes            # not drawn, but listed
+
+
+def test_render_set():
+    import tempfile
+    import renderer
+    import text_sld
+    slds = [SLD.model_validate(p["sld"]) for p in text_sld.from_excel(_multi_board_xlsx(), "x.xlsx")]
+    slds += [SLD.model_validate(json.loads((HERE / "sample_sld.json").read_text()))]
+    out = Path(tempfile.mkdtemp()) / "set.jpg"
+    pdf, jpgs, names = renderer.render_set(slds, out, "A3", "landscape", "Test set", "OL-TEST")
+    assert pdf.exists() and all(j.exists() and j.with_name(f"{j.stem}_s.jpg").exists() for j in jpgs)
+    assert sum(len(n) for n in names) == 3 and len(names) == len(jpgs)        # every panel drawn once
+
+
 if __name__ == "__main__":
     test_edit_uploaded_sld()
     test_two_bus_flow()
@@ -184,4 +246,6 @@ if __name__ == "__main__":
     test_check_endpoint_suggests_fix()
     test_small_motor_star_delta_is_fixed()
     test_other_section()
+    test_excel_multi_board()
+    test_render_set()
     print("all ok")

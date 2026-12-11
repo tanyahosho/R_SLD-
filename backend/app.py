@@ -9,6 +9,7 @@ import binascii
 import logging
 import re
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,7 @@ import pdf_editor
 import steps
 from bom_engine import bom_counts, build_bom
 from exporter import export_bom
-from renderer import render
+from renderer import render, render_set
 from schema import SLD, options
 from sld_builder import OUTPUT_DIR, build_sld, next_drawing_no, sld_to_state
 from other import other_details
@@ -304,6 +305,68 @@ def generate_excel(body: ExcelIn) -> dict[str, Any]:
     first = next((p for p in panels if p["sld"]), None)
     result = _generate(SLD.model_validate(first["sld"])) if first else None
     return {"panels": panels, "result": result, "drawn": first["name"] if first else None}
+
+
+class SetIn(BaseModel):
+    slds: list[dict[str, Any]]
+    page: str = "AUTO"
+    name: str = ""
+
+
+SET_MAX = 200          # panels in one set
+SET_DEFAULT_PAGE = "A0"  # "Auto": every board on one big sheet, like a consultant's board schedule
+
+
+@app.post("/api/generate/set")
+def generate_set(body: SetIn) -> dict[str, Any]:
+    """Several panels (every panel of an Excel BOM) -> one PDF. Page "AUTO": every board on one A0 sheet
+    (text made smaller if needed). A chosen page size: small panels side by side on a sheet, more sheets
+    when one is full. Panels with errors are left out and listed. Also one BOM Excel for the whole set
+    (by panel and section, and consolidated)."""
+    if not body.slds:
+        raise HTTPException(400, "There are no panels to draw.")
+    if len(body.slds) > SET_MAX:
+        raise HTTPException(400, f"Draw up to {SET_MAX} panels at a time.")
+    good: list[SLD] = []
+    skipped: list[dict[str, Any]] = []
+    for i, raw in enumerate(body.slds):
+        name = str((raw.get("project") or {}).get("name") or f"Panel {i + 1}")
+        try:
+            sld = SLD.model_validate(raw)
+        except ValidationError as e:
+            skipped.append({"name": name, "errors": [_friendly(e)]})
+            continue
+        check = validate(sld)
+        if not check.ok:
+            skipped.append({"name": name, "errors": check.errors})
+            continue
+        good.append(sld)
+    if not good:
+        return {"ok": False, "skipped": skipped, "errors": ["None of the panels can be drawn. Fix them one by one first."]}
+    sizes = [str(p["value"] if isinstance(p, dict) else p) for p in options()["page_sizes"]]
+    size = body.page if body.page in sizes else SET_DEFAULT_PAGE
+    drawing_no = next_drawing_no()
+    title = (body.name or "Panels").strip()[:60]
+    stem = OUTPUT_DIR / f"{drawing_no}_SET_{datetime.now():%H%M%S%f}"
+    try:
+        pdf, jpgs, sheets = render_set(good, stem.with_suffix(".jpg"), size, "landscape", title, drawing_no,
+                                       one_sheet=body.page not in sizes)
+        lines = []
+        for sld in good:
+            # one Excel for the set: each section is named with its panel, so groups stay apart
+            pname = sld.project.name
+            lines += [replace(ln, section_id=f"{pname} / {ln.section_id}", section_name=f"{pname} - {ln.section_name}")
+                      for ln in build_bom(sld)]
+        head = good[0].model_copy(update={"project": good[0].project.model_copy(
+            update={"name": title, "drawing_no": drawing_no})})
+        xlsx = export_bom(head, lines, OUTPUT_DIR / f"{stem.name}_BOM.xlsx")
+    except Exception as exc:  # never a bare 500
+        log.exception("generate set failed")
+        return {"ok": False, "skipped": skipped, "errors": [f"The drawings could not be made: {exc}"]}
+    return {"ok": True, "errors": [], "skipped": skipped, "drawing_no": drawing_no, "page": size,
+            "pdf_url": f"/files/{pdf.name}", "excel_url": f"/files/{xlsx.name}",
+            "sheets": [{"image_url": f"/files/{j.name}", "thumb_url": f"/files/{j.stem}_s.jpg", "panels": names}
+                       for j, names in zip(jpgs, sheets)]}
 
 
 # ------------------------------------------------------------------ compare SLDs

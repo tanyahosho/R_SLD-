@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as pdfjs from 'pdfjs-dist'
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { PanelRegion } from '../types'
+import { ZoomPane } from './ZoomPane'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -18,9 +19,9 @@ const openDoc = (url: string) => {
   return d
 }
 
-const ZOOMS = [1, 1.5, 2, 3]
-/** Long side of the crop in canvas pixels at zoom 1 */
-const BASE_PX = 1400
+/** Long side of the rendered crop in canvas pixels: at least this, at most MAX_PX (browser canvas limits) */
+const MIN_PX = 1400
+const MAX_PX = 7000
 
 interface Props {
   url: string
@@ -29,69 +30,93 @@ interface Props {
   tall?: boolean
 }
 
-/** Shows only one panel's part of a PDF page: the box the reader found around that panel. */
+/** Shows only one panel's part of a PDF page (the box the reader found around that panel), zoomable. */
 export default function PanelCrop({ url, region, name, tall }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [zoom, setZoom] = useState(0)
+  const pageRef = useRef<PDFPageProxy | null>(null)
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
   const [state, setState] = useState<'loading' | 'ok' | 'error'>('loading')
+  const [want, setWant] = useState(0)      // canvas long side the drawing should have now
+  const drawn = useRef(0)                  // canvas long side drawn so far
 
+  // open the page and learn the crop's size
   useEffect(() => {
-    let task: RenderTask | null = null
     let dead = false
     setState('loading')
+    setNatural(null)
+    drawn.current = 0
     ;(async () => {
       try {
         const doc = await openDoc(url)
         const page = await doc.getPage(Math.min(region.page + 1, doc.numPages))
+        if (dead) return
+        pageRef.current = page
         const base = page.getViewport({ scale: 1 })
-        const cw = region.w * base.width
-        const ch = region.h * base.height
-        const scale = (BASE_PX * ZOOMS[zoom]) / Math.max(cw, ch)
-        const vp = page.getViewport({ scale })
-        const canvas = canvasRef.current
-        if (!canvas || dead) return
-        canvas.width = Math.max(1, Math.round(cw * scale))
-        canvas.height = Math.max(1, Math.round(ch * scale))
-        const ctx = canvas.getContext('2d')
-        if (!ctx) throw new Error('no canvas')
-        ctx.fillStyle = '#fff'
-        ctx.fillRect(0, 0, canvas.width, canvas.height)
-        // Shift the page so the panel's box lands at the canvas origin; only that part is drawn
-        task = page.render({
-          canvas,
-          canvasContext: ctx,
-          viewport: vp,
-          transform: [1, 0, 0, 1, -region.x * vp.width, -region.y * vp.height],
-        })
-        await task.promise
-        if (!dead) setState('ok')
-      } catch (e) {
-        if (!dead && (e as Error)?.name !== 'RenderingCancelledException') setState('error')
+        setNatural({ w: region.w * base.width, h: region.h * base.height })
+      } catch {
+        if (!dead) setState('error')
       }
     })()
+    return () => { dead = true }
+  }, [url, region])
+
+  // the size on screen decides how sharp the canvas must be (zooming in asks for more pixels)
+  const onDisplaySize = useCallback((w: number, h: number) => {
+    const px = Math.max(w, h) * (window.devicePixelRatio || 1)
+    setWant(Math.min(MAX_PX, Math.max(MIN_PX, Math.ceil(px / 500) * 500)))
+  }, [])
+
+  // render off screen, then copy in one step: the old picture stays until the sharper one is ready (no flicker)
+  useEffect(() => {
+    const page = pageRef.current
+    if (!page || !natural || !want || want <= drawn.current) return
+    let task: RenderTask | null = null
+    let dead = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const scale = want / Math.max(natural.w, natural.h)
+        const vp = page.getViewport({ scale })
+        const off = document.createElement('canvas')
+        off.width = Math.max(1, Math.round(natural.w * scale))
+        off.height = Math.max(1, Math.round(natural.h * scale))
+        const octx = off.getContext('2d')
+        if (!octx) throw new Error('no canvas')
+        octx.fillStyle = '#fff'
+        octx.fillRect(0, 0, off.width, off.height)
+        // shift the page so the panel's box lands at the canvas origin; only that part is drawn
+        task = page.render({ canvas: off, canvasContext: octx, viewport: vp,
+          transform: [1, 0, 0, 1, -region.x * vp.width, -region.y * vp.height] })
+        await task.promise
+        const canvas = canvasRef.current
+        if (dead || !canvas) return
+        canvas.width = off.width
+        canvas.height = off.height
+        canvas.getContext('2d')?.drawImage(off, 0, 0)
+        drawn.current = want
+        setState('ok')
+      } catch (e) {
+        if (!dead && (e as Error)?.name !== 'RenderingCancelledException' && !drawn.current) setState('error')
+      }
+    }, drawn.current ? 200 : 0)     // while zooming, wait until the wheel stops
     return () => {
       dead = true
+      window.clearTimeout(timer)
       task?.cancel()
     }
-  }, [url, region, zoom])
+  }, [natural, want, region])
 
   return (
-    <div className={`cmp-doc cmp-crop ${tall ? 'cmp-doc-tall' : ''}`}>
-      <div className="cmp-doc-bar">
+    <ZoomPane
+      tall={tall}
+      natural={natural}
+      onDisplaySize={onDisplaySize}
+      message={state === 'loading' ? 'Drawing the panel…' : state === 'error' ? 'This page could not be drawn. Open the whole page instead.' : null}
+      barLeft={<>
         <span className="hint">Page {region.page + 1}</span>
         <a className="link-btn" href={`${url}#page=${region.page + 1}`} target="_blank" rel="noreferrer">Whole page</a>
-        <div className="zoom" role="group" aria-label="Zoom">
-          <button onClick={() => setZoom((z) => Math.max(0, z - 1))} disabled={zoom === 0} aria-label="Zoom out">−</button>
-          <output aria-live="polite">{Math.round(ZOOMS[zoom] * 100)}%</output>
-          <button onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))} disabled={zoom === ZOOMS.length - 1} aria-label="Zoom in">+</button>
-        </div>
-      </div>
-      <div className={`cmp-frame ${zoom ? 'cmp-frame-zoomed' : ''}`}>
-        {state === 'loading' && <p className="hint cmp-frame-msg">Drawing the panel…</p>}
-        {state === 'error' && <p className="hint cmp-frame-msg">This page could not be drawn. Open the whole page instead.</p>}
-        <canvas ref={canvasRef} className="cmp-crop-canvas" hidden={state !== 'ok'}
-          style={zoom ? { width: `${ZOOMS[zoom] * 100}%` } : undefined} role="img" aria-label={`Drawing of ${name}`} />
-      </div>
-    </div>
+      </>}
+    >
+      <canvas ref={canvasRef} className="zoom-canvas" role="img" aria-label={`Drawing of ${name}`} />
+    </ZoomPane>
   )
 }

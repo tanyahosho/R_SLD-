@@ -73,6 +73,30 @@ def _panels(name: str, got: list[tuple[str, SLD, list[str], Region]], source: st
             for panel, sld, notes, region in got]
 
 
+def _scan_size_hint(raw: bytes) -> str:
+    """Why a scanned PDF could not be read: the size of the pictures on its pages. A whole A1 / A0 drawing
+    squeezed into a picture of ~2000 pixels makes its labels only a few pixels high, too small for OCR."""
+    try:
+        import pymupdf
+        sizes = []
+        with pymupdf.open(stream=raw, filetype="pdf") as doc:
+            for page in doc:
+                imgs = page.get_images()
+                if imgs:
+                    w, h = max(((im[2], im[3]) for im in imgs), key=lambda s: s[0] * s[1])
+                    sizes.append((w, h))
+    except Exception:  # only a hint: never fail the upload because of it
+        return "The picture may be too small or blurry."
+    if not sizes:
+        return "The picture may be too small or blurry."
+    w, h = max(sizes, key=lambda s: s[0] * s[1])
+    small = max(w, h) < 5000
+    return (f"The pages are pictures of about {w} x {h} pixels"
+            + (", so the text on the drawing is only a few pixels high: too small to read. "
+               "Scan the full-size sheet at 300 dpi or more." if small else
+               ". The scan may be blurry or faint."))
+
+
 def _ocr(name: str, raw: bytes, is_pdf: bool, why: str) -> list[tuple[str, SLD, str, list[str], Region]]:
     """Picture of a drawing -> free offline OCR -> the same rules as PDF text. Falls back to AI only
     when READ_DRAWINGS_WITH_AI is on."""
@@ -81,14 +105,19 @@ def _ocr(name: str, raw: bytes, is_pdf: bool, why: str) -> list[tuple[str, SLD, 
     else:
         try:
             pages, meta = ocr_reader.pdf_pages(raw) if is_pdf else ocr_reader.image_pages(raw)
+            total = meta.pop("_total_pages", len(pages))
             got = pdf_reader.from_words(pages, meta, name, ocr=True)
+            if total > len(pages) and got:
+                got[0][2].append(f"This scanned PDF has {total} pages; OCR read the first {len(pages)} "
+                                 "(each scanned page takes a while). A PDF exported from CAD is read in full.")
             for _, _, notes, _ in got:
                 notes[:1] = [notes[0].replace("Read from the PDF text", "Read by OCR (no AI)")] if notes else []
                 notes.append("OCR can misread small or blurry text. Please check the values.")
             return _panels(name, got, "ocr")
         except pdf_reader.NoSldText:
-            problem = ("OCR found no breakers with ratings (for example '63AF/63AT TPN MCCB'). The picture "
-                       "may be too small or blurry; a sharper export or a PDF with text works better.")
+            problem = ("OCR found no breakers with ratings (for example '63AF/63AT TPN MCCB'). "
+                       + (_scan_size_hint(raw) if is_pdf else "The picture may be too small or blurry.")
+                       + " A PDF exported from CAD (with real text) is read in seconds and much better.")
         except ValueError as e:
             problem = str(e)
     if not _ai_allowed():

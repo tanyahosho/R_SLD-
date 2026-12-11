@@ -116,8 +116,10 @@ The chat shows what was read and anything that is not drawn, so it can be checke
 **Excel BOM.** "Upload Excel BOM" under the prompt box. A `.xlsx` or `.csv` with a **Qty** column (`4 Nos`, `1 Set`, `2`)
 and a **Description** / **Inventory Description** column, like the EMSB BOM sheets: each breaker row is followed by its
 CTs, meters and relays, which are attached to it; busbar, busduct and enclosure rows set the panel parts. A row with only
-a name (no description, no qty) starts a new panel; each sheet is a panel too. Several panels: the first is drawn and a
-button per panel draws the others.
+a name (no description, no qty) starts a new panel; each sheet is a panel too. A **Board** column (several boards in
+one sheet), a separate **Specification** column and a **Feeder / Tag** column are read too, and summary sheets are left
+out. Several panels: the first is drawn, a button per panel draws the others, and **Draw all panels in one PDF** puts
+every panel into one multi-page PDF (small panels share a sheet) with one BOM Excel.
 
 **Change it by prompt (no AI):** `add 2 nos 63A TPN MCCB for AC with ELR`, `remove F3` / `remove F3-F6`,
 `change F2 to 200A`, `make F4 spare`, `F3 load Lift 1`, `add ELR to F1, F2`, `remove all spare feeders`,

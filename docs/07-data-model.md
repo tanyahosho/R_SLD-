@@ -30,6 +30,9 @@ flowchart TD
 | `supply.source` / `voltage` | `TRANSFORMER` `LT_SUPPLY` `GENERATOR` / `415V_3PH` `230V_1PH` |
 | `busbar.material` / `neutral` | `CU` `AL` / `FULL` `HALF` |
 | incomer `breaker` | `ACB` `MCCB` `ISOLATOR` |
+| incomer `protection` / `elr` | IDMTL O/C + DTL E/F relays with protection CT / ZCT + ELR + shunt trip (earth leakage) |
+| incomer `dm_link` | `EMS` `BMS` (what the digital meter reports to) |
+| incomer `pole_text` | `""` (as components.yaml says) `4P` `TPN` (how 4 poles are written on the label) |
 | bus coupler `breaker` | `ACB` `MCCB` |
 | feeder `type` | `MCCB` `MCB` `RCCB` `RCBO` `FUSE_SWITCH` `ISOLATOR` |
 | feeder `load_type` | `LOAD` `DB` `SB` `MCC` `TAG` |
