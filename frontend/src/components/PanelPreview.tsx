@@ -1,10 +1,13 @@
+import type { CSSProperties } from 'react'
 import type { Bay, PanelModel } from '../describe'
+import { EmptySheet } from './EmptySheet'
 import type { OtherDetails } from '../types'
 
-function BayView({ bay }: { bay: Bay }) {
+function BayView({ bay, order = 0 }: { bay: Bay; order?: number }) {
   const width = bay.type === 'INCOMER' ? 'bay-wide' : bay.type === 'METERING' ? 'bay-narrow' : ''
   return (
-    <article className={`bay ${width} ${bay.draft ? 'bay-draft' : ''}`} aria-label={`${bay.id} ${bay.name}`}>
+    <article className={`bay ${width} ${bay.draft ? 'bay-draft' : ''}`} aria-label={`${bay.id} ${bay.name}`}
+      style={{ '--i': order } as CSSProperties}>
       <div className="nameplate">
         <b>{bay.id}</b>
         <span>{bay.name}</span>
@@ -33,12 +36,9 @@ export function PanelPreview({ model, other }: { model: PanelModel | null; other
             {model.subtitle && <p>{model.subtitle}</p>}
           </div>
         )}
-        <div className="empty">
-          <div>
-            <h3>Your panel will appear here</h3>
-            <p>Answer the questions on the left. Each section you add shows up here as a panel door.</p>
-          </div>
-        </div>
+        <EmptySheet title="Your panel will appear here">
+          Describe the panel on the left, or upload an Excel BOM. Each section shows up here as a panel door.
+        </EmptySheet>
       </div>
     )
   }
@@ -67,7 +67,7 @@ export function PanelPreview({ model, other }: { model: PanelModel | null; other
               <div className="bus-label">{g.label}</div>
               <div className="busbar" />
               <div className="bays">
-                {g.bays.length ? g.bays.map((b) => <BayView key={b.id} bay={b} />) : <p className="hint" style={{ padding: 12 }}>No sections yet</p>}
+                {g.bays.length ? g.bays.map((b, j) => <BayView key={b.id} bay={b} order={j} />) : <p className="hint" style={{ padding: 12 }}>No sections yet</p>}
               </div>
             </div>
           </div>

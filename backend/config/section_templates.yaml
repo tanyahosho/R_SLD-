@@ -15,7 +15,7 @@ INCOMER:
   width_mm: 800
   defaults: {breaker: ACB, rating_a: 800, poles: 4, ct_ratio: "{rating_a}/5A", mfm: true, av_meters: true, lamps: true, spd: true, protection: true}
   questions:
-    - {id: breaker, ask: "Which incomer breaker?", input: single, options: incomer_breakers}
+    - {id: breaker, ask: "Which Incoming breaker?", input: single, options: incomer_breakers}
     - {id: rating_a, ask: "Incomer frame rating AF (A)?", input: number, options: incomer_ratings, custom: true}
     - {id: trip_a, ask: "Trip setting AT (A)?", input: number, same_as: rating_a, custom: true, when: {breaker: [ACB, MCCB]}}
     - {id: poles, ask: "Number of poles?", input: single, options: poles}
@@ -25,6 +25,8 @@ INCOMER:
     - {id: lamps, ask: "Add indicator lamps L1 L2 L3?", input: single, options: yes_no}
     - {id: spd, ask: "Add a lightning surge arrestor (SPD)?", input: single, options: yes_no}
     - {id: protection, ask: "Add protection relays (IDMTL O/C, IDMTL/DTL E/F, S/T, T/L)?", input: single, options: yes_no, when: {breaker: [ACB, MCCB]}}
+    # components added from the app (Components button); asked only when there is at least one
+    - {id: extras, ask: "Extra devices on the Incoming? Pick any, or none.", input: multi, options: incoming_extras}
 
 METERING:
   default_name: "Incoming – Metering"

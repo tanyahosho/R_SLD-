@@ -71,10 +71,17 @@ How the sheet is read:
 - **Feeder / Tag column:** the feeder's load name (`DB.L1.EXT.OGB-1`), or "Incomer" for the incomer.
 - **Summary sheets** (board summary, consolidated BOM, cable schedule, notes) are left out when another sheet lists
   the items per board.
-- **Not drawn, listed in the notes:** control fuses and MCBs for lamps / meters (the BOM adds them by rule),
+- **Control fuses:** the description or the Feeder / Tag cell says what one feeds ("Incomer - DM" = the DM's
+  supply fuse, "Incomer - lamps" = the lamp fuse). Such a row marks that fuse on the drawing, and its rating (4A) is
+  written there and used in the BOM.
+- **Not drawn, listed in the notes:** other control fuses and MCBs (SPD back-up, control wiring),
   "Others (field)" items outside the board, enclosure and earth bar rows.
-- The rows under a breaker (CTs, meters, relays) are attached to that breaker. Busbar, busduct and enclosure rows set
-  the panel parts.
+- The rows under a breaker (CTs, meters, relays, lamps) are attached to that breaker. Busbar, busduct and enclosure
+  rows set the panel parts.
+- **Indicating lamps:** one set is L1 L2 L3 with its 2A fuse (one per phase), so a row of N lights under a breaker
+  row of several ways puts a set on the first N / 3 ways ("6 Nos indicating lights" under 3 fuse ways = 2 sets). A
+  2A fuse row (or a fuse / MCB for the lamps) is the fuse drawn with each set: pointing at it marks those fuses, and
+  pointing at the lights row marks only the lamps. More lights than one set per way can show are listed in the notes.
 
 **All panels together** (`render_set`): when the Excel file has several panels they are drawn together right after the
 upload, like a consultant's board schedule. Every panel is drawn at one text size and placed left to right, then in

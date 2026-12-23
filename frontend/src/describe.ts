@@ -32,6 +32,17 @@ const ENCL_LABEL: Record<string, string> = { AUTO: 'Auto', COSMOS: 'Cosmos', SWI
 
 const t = (v: Primitive | undefined) => (v === undefined ? '' : TYPE_LABEL[String(v)] ?? String(v))
 const EXTRA_LABEL: Record<string, string> = { ELR: 'ZCT+ELR', METERING: 'CT+DM', PROTECTION: 'IDMTL relays', LAMPS: 'lamps' }
+/** True while the built-in ZCT is in components.yaml. App sets it from the config: when the ZCT is
+ *  commented out, the earth leakage group is ELR only and the texts here say so. */
+let builtinZct = true
+/** Components the user added read by their name (ZCT), not their id; App passes them from the config. */
+export function setExtraNames(items: { value: unknown; label: string }[]) {
+  for (const x of items) EXTRA_LABEL[String(x.value)] = x.label
+}
+export function setBuiltinZct(on: boolean) {
+  builtinZct = on
+  EXTRA_LABEL.ELR = on ? 'ZCT+ELR' : 'ELR'
+}
 const END_LABEL: Record<string, string> = { DB: 'to DB', SB: 'to SB', MCC: 'to MCC', TAG: 'tag to another board' }
 const endText = (v: Primitive | undefined | null) => (v && END_LABEL[String(v)] ? ` (${END_LABEL[String(v)]})` : '')
 const extrasText = (v: Primitive | undefined | null) =>
@@ -51,11 +62,11 @@ function paramLines(type: SectionType, p: Record<string, Primitive>): DeviceLine
     if (p.lamps === true) out.push({ qty: 3, text: 'Lamps L1 L2 L3' })
     if (p.spd === true) out.push({ text: 'Lightning surge arrestor' })
     if (p.protection === true) out.push({ text: 'IDMTL O/C + E/F, S/T, T/L' })
-    if (p.elr === true) out.push({ text: 'ZCT + ELR + S/T' })
+    if (p.elr === true) out.push({ text: builtinZct ? 'ZCT + ELR + S/T' : 'ELR + S/T' })
   }
   if (type === 'OTHER') {
     out.push({ text: `Enclosure: ${ENCL_LABEL[String(p.enclosure_type ?? 'AUTO')] ?? p.enclosure_type}, ${p.wp_normal === 'WP' ? 'weatherproof' : 'normal'}` })
-    out.push({ text: 'Mainbar + busbar: from the incomer rating' })
+    out.push({ text: 'Mainbar + busbar: from the Incoming rating' })
     out.push({ text: p.header ? `Busduct header ${p.header_qty ?? 1} x ${p.header_csa ?? '?'} mm²` : 'No busduct header' })
     out.push({ text: 'Testing: counted from the relays' })
   }

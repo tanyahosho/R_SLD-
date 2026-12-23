@@ -21,7 +21,29 @@ def load_config(name: str) -> dict[str, Any]:
 
 
 def options() -> dict[str, Any]:
-    return load_config("options")
+    """options.yaml, plus the components the user added (Add component): user breakers are feeder
+    types, user components drawn on / beside the feeder line are feeder extras."""
+    base = load_config("options")
+    import registry   # late: registry does not import schema at load time
+    reg = registry.get()
+    users = [c for c in reg.components.values() if c.user]
+    zct = registry.builtin_zct()
+    out = dict(base)
+    # components the user added that sit on / beside a line: checkboxes for the Incoming too
+    out["incoming_extras"] = [{"value": c.id, "label": c.name} for c in users
+                              if c.placement in ("on_line", "beside_line")]
+    if not users and zct:
+        return out
+    if not zct:   # the built-in ZCT is off: the earth leakage group is ELR only
+        out["feeder_extras"] = [{**o, "label": "ELR (earth leakage)"} if o.get("value") == "ELR" else o
+                                for o in base["feeder_extras"]]
+        base = out
+    breakers = [{"value": c.id, "label": c.label or c.name} for c in users if c.placement == "breaker"]
+    out["feeder_types"] = list(base["feeder_types"]) + breakers
+    out["incomer_breakers"] = list(base["incomer_breakers"]) + breakers
+    out["feeder_extras"] = list(base["feeder_extras"]) + [
+        {"value": c.id, "label": c.name} for c in users if c.placement in ("on_line", "beside_line")]
+    return out
 
 
 def templates() -> dict[str, Any]:
@@ -71,9 +93,32 @@ def check_extras(v: list[str]) -> list[str]:
     allowed = enum_values("feeder_extras")
     bad = [x for x in v if x not in allowed]
     if bad:
-        raise ValueError(f"Feeder extra '{bad[0]}' is not allowed. Allowed: {', '.join(allowed)}")
+        raise ValueError(_gone(bad[0]) or f"Feeder extra '{bad[0]}' is not allowed. Allowed: {', '.join(allowed)}")
     return [x for x in allowed if x in v]
 
+
+def _gone(name: str) -> str:
+    """A component id kept in an older drawing (History, a saved SLD file) that is no longer in
+    My components: say so plainly."""
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(name)) or name in ("ELR", "METERING", "PROTECTION", "LAMPS"):
+        return ""
+    return (f"'{name}' is not in My components any more (it was deleted or renamed). Add it again under "
+            f"Components, or remove it from this drawing.")
+
+
+def check_user_extras(v: list[str]) -> list[str]:
+    """Incoming extras: components the user added (on / beside the line), in registry order."""
+    import registry
+    allowed = registry.get().user_extras
+    bad = [x for x in v if x not in allowed]
+    if bad:
+        raise ValueError(_gone(bad[0]) or f"Incoming extra '{bad[0]}' is not a component you added. "
+                                          f"Allowed: {', '.join(allowed) or 'none yet'}")
+    return [x for x in allowed if x in v]
+
+
+
+MAX_LAMP_SETS = 12   # most sets of indicating lamps one Incoming column draws
 
 class _Base(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -147,6 +192,9 @@ class _Trip(BaseModel):
         return self.trip_a or self.rating_a  # type: ignore[attr-defined]
 
 
+INCOMER_PARTS = ("AM", "CT_A", "AS", "VM", "VS", "CT_P", "OC", "EF", "ST", "TL")
+
+
 class IncomerParams(_Poles, _Trip):
     breaker: str = "ACB"
     rating_a: int = Field(gt=0)
@@ -161,18 +209,63 @@ class IncomerParams(_Poles, _Trip):
     elr: bool = False              # earth leakage: ZCT + ELR + shunt trip (sub-board incomers)
     dm_link: str = "EMS"           # the digital meter reports to EMS or BMS
     pole_text: str = ""            # "" = as components.yaml says; "4P" / "TPN" when the source writes it
+    extras: list[str] = Field(default_factory=list)   # components the user added, drawn above the breaker
+    extra_ammeters: list[int] = Field(default_factory=list)   # more ammeters the user added: full scale (A) of each
+    meter_fuse_a: int = Field(default=2, ge=0)      # the fuse feeding the DM / meters, as the BOM rows give it (0: none listed, not drawn)
+    lamp_fuse_a: int = Field(default=2, ge=0)       # the fuse of the indicating lamps (0: none listed, not drawn)
+    # sets of phase indicating lamps (L1 L2 L3 + fuse each) drawn on the Incoming: the lights the rows list / 3
+    lamp_sets: int = Field(default=1, ge=1, le=MAX_LAMP_SETS)
+    # Only these symbols of the ammeter / voltmeter sets and the protection group are drawn (an Excel BOM
+    # lists them one by one): AM CT_A AS, VM VS, CT_P OC EF ST TL. None: every symbol of a set that is on.
+    parts: list[str] | None = None
+    ammeter_a: int | None = Field(default=None, gt=0)   # the ammeter's full scale as the row gives it (else the CT's)
+    spd_class: int = Field(default=2, ge=1, le=3)       # the surge arrester's class, as the row gives it
+    # an Excel BOM: other components its rows list (Time switch, Contactor, UV relay ...), each drawn in its own
+    # symbol above the breaker (components.yaml ids); dm_label: the meter's name in the DM box (kWh, MFM, PQM)
+    comps: list[str] = Field(default_factory=list)
+    dm_label: str = "DM"
+    # an Excel BOM: the text written at a symbol, as its row gives it (CT_M CT_P CT_A VM, "C:<id>"): edit the row,
+    # the drawing's text follows. A symbol not in it keeps its usual text.
+    labels: dict[str, str] = Field(default_factory=dict)
+
+    def has(self, part: str) -> bool:
+        """Is this symbol of a set drawn (and counted in the BOM)?"""
+        return self.parts is None or part in self.parts
+
+    @property
+    def ammeter(self) -> bool:
+        return self.av_meters and any(self.has(k) for k in ("AM", "AS"))   # a CT alone is no ammeter
+
+    @property
+    def voltmeter(self) -> bool:
+        return self.av_meters and any(self.has(k) for k in ("VM", "VS"))
 
     @field_validator("breaker")
     @classmethod
     def _brk(cls, v: str) -> str:
-        return _check(v, "incomer_breakers", "Incomer breaker")
+        return _check(v, "incomer_breakers", "Incoming breaker")
+
+    @field_validator("extras")
+    @classmethod
+    def _extras(cls, v: list[str]) -> list[str]:
+        return check_user_extras(v)
+
+    @field_validator("parts")
+    @classmethod
+    def _parts(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        bad = [k for k in v if k not in INCOMER_PARTS]
+        if bad:
+            raise ValueError(f"Incoming part '{bad[0]}' is not allowed. Allowed: {', '.join(INCOMER_PARTS)}")
+        return list(dict.fromkeys(v))
 
     @field_validator("dm_link")
     @classmethod
     def _link(cls, v: str) -> str:
         v = (v or "EMS").upper()
-        if v not in ("EMS", "BMS"):
-            raise ValueError(f"Meter link '{v}' is not allowed. Allowed: EMS, BMS")
+        if v not in ("EMS", "BMS", "EMS/BMS"):
+            raise ValueError(f"Meter link '{v}' is not allowed. Allowed: EMS, BMS, EMS/BMS")
         return v
 
     @field_validator("pole_text")
@@ -227,6 +320,18 @@ class Feeder(_Poles, _Trip):
     load_name: str = "Spare"
     load_type: str = "LOAD"
     extras: list[str] = Field(default_factory=list)
+    meter_fuse_a: int = Field(default=2, ge=0)      # the fuse feeding its DM (METERING), as the BOM rows give it (0: not drawn)
+    lamp_fuse_a: int = Field(default=2, ge=0)       # the fuse of its indicating lamps (LAMPS) (0: not drawn)
+    # PROTECTION as an Excel BOM lists it: only these of CT_P OC EF ST TL (None: all), the CT's own ratio
+    parts: list[str] | None = None
+    ct_ratio: str = ""
+    # other components its Excel rows list, each drawn in its own symbol; the meter's name in the DM box
+    comps: list[str] = Field(default_factory=list)
+    meter_label: str = "DM"
+    labels: dict[str, str] = Field(default_factory=dict)   # text at a symbol as its row gives it (CT_M CT_P "C:<id>")
+
+    def has(self, part: str) -> bool:
+        return self.parts is None or part in self.parts
 
     @field_validator("load_type")
     @classmethod
@@ -345,6 +450,11 @@ class SLD(_Base):
     supply: Supply = Field(default_factory=Supply)
     busbar_sections: list[BusbarSection]
     sections: list[Section]
+    # Excel: an edited row the app could not read -> its typed text, drawn at its symbol ("F3.DM|F3:METERING": text)
+    row_text: dict[str, str] = Field(default_factory=dict)
+    # Excel: an existing row edited into another part -> drawn in place of the part it was: the symbol key it
+    # had ("F5.ZCT") -> [component id ("FUSE~23", text_sld.CONTROL_FUSE_COMP or a components.yaml id), its text]
+    swaps: dict[str, list[str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _refs(self) -> "SLD":

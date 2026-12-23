@@ -11,6 +11,8 @@ well; a blurry, heavily compressed one may give no breakers.
 from __future__ import annotations
 
 import io
+import os
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import re
 import threading
@@ -81,23 +83,26 @@ def _ocr_image(img: Any) -> list[dict[str, Any]]:
     w, h = rgb.size
     words: list[dict[str, Any]] = []
     step = TILE - OVERLAP
+    boxes = []
     for y0 in range(0, max(h - OVERLAP, 1), step):
         for x0 in range(0, max(w - OVERLAP, 1), step):
             box = (x0, y0, min(x0 + TILE, w), min(y0 + TILE, h))
-            tile_gray = np.asarray(gray.crop(box))
-            if (tile_gray < 128).mean() < MIN_INK:
+            if (np.asarray(gray.crop(box)) < 128).mean() >= MIN_INK:
+                boxes.append(box)
+    # two tiles at a time: the engine leaves cores idle on one tile, so this nearly halves the time
+    with ThreadPoolExecutor(max_workers=min(2, os.cpu_count() or 1)) as pool:
+        results = list(pool.map(lambda b: engine(np.asarray(rgb.crop(b)))[0], boxes))
+    for (x0, y0, _, _), res in zip(boxes, results):
+        for quad, text, score in res or []:
+            if float(score) < 0.45 or not str(text).strip():
                 continue
-            res, _ = engine(np.asarray(rgb.crop(box)))
-            for quad, text, score in res or []:
-                if float(score) < 0.45 or not str(text).strip():
-                    continue
-                xs = [p[0] for p in quad]
-                ys = [p[1] for p in quad]
-                bw, bh = max(xs) - min(xs), max(ys) - min(ys)
-                if bh > 1.5 * bw and len(text) > 2:
-                    continue  # vertical text (cable sizes along feeder lines): not used
-                words.append({"text": _fix(str(text)), "x0": x0 + min(xs), "x1": x0 + max(xs),
-                              "top": y0 + min(ys), "bottom": y0 + max(ys), "size": bh * 0.8})
+            xs = [p[0] for p in quad]
+            ys = [p[1] for p in quad]
+            bw, bh = max(xs) - min(xs), max(ys) - min(ys)
+            if bh > 1.5 * bw and len(text) > 2:
+                continue  # vertical text (cable sizes along feeder lines): not used
+            words.append({"text": _fix(str(text)), "x0": x0 + min(xs), "x1": x0 + max(xs),
+                          "top": y0 + min(ys), "bottom": y0 + max(ys), "size": bh * 0.8})
     return _dedupe(words)
 
 

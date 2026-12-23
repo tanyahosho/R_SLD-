@@ -305,7 +305,7 @@ components:
     kind: ats
     words: [ATS, AMF, MTS]
     patterns: ['AUTO\w*\s+TRANSFER', 'CHANGE\s*-?\s*OVER']
-    symbol: {key: ats, tokens: [ATS], shape: ats, label: ATS, rating: *breaker_rating}
+    symbol: {key: ats, tokens: [ATS, MTS, AMF], shape: ats, label: ATS, rating: *breaker_rating}
 
   # ------------------------------------------------------------------ from the user's symbol sheet
   # reference_sld/component_symbol_types_*.png: each row is one component, the Type 1/2/3/4 columns are

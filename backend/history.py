@@ -13,7 +13,7 @@ from typing import Any
 
 HISTORY_DIR = Path(__file__).parent / "history"
 ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
-MAX_BYTES = 5_000_000
+MAX_BYTES = 25_000_000  # a chat with an Excel BOM keeps every panel's rows and drawing
 MAX_TITLE = 120
 
 
@@ -60,8 +60,10 @@ def summary(data: dict[str, Any]) -> dict[str, Any]:
     result = data.get("result") or {}
     sld = result.get("sld") if isinstance(result, dict) and result.get("ok") else None
     drawing_no = (sld or {}).get("project", {}).get("drawing_no") if isinstance(sld, dict) else None
+    excel = data.get("excel")
+    excel_file = excel.get("file") if isinstance(excel, dict) else None
     return {"id": data.get("id"), "title": data.get("title"), "mode": data.get("mode"),
-            "updated": data.get("updated"), "drawing_no": drawing_no}
+            "updated": data.get("updated"), "drawing_no": drawing_no, "excel_file": excel_file or None}
 
 
 def list_all() -> list[dict[str, Any]]:

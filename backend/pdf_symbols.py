@@ -42,7 +42,7 @@ import pymupdf
 FONT = "helv"
 SHAPES = ("circle", "box", "fuse", "lamp", "lamps", "selector", "split", "coil", "zct", "spd", "bump", "acb",
           "isolator", "meters", "ats", "interlock", "contactor", "tapoff", "photocell", "cartridge", "dot", "plugin",
-          "motorized")
+          "motorized", "custom")      # custom: a symbol the user added from a photo (config/symbols/<key>.json)
 METER_STEP = 2.05     # meters: centre-to-centre distance of the circles, in circle diameters
 ROUND = {"circle", "lamp", "selector"}          # wires meet these on a circle, the rest on their box
 # devices that sit in a wire: the default direction of that wire in the view frame
@@ -63,6 +63,9 @@ def size(kind: str, sym: dict[str, Any], d: float, fs: float) -> tuple[float, fl
     """Width (along u) and height (along v) of the symbol body for a symbol of normal size d."""
     if kind == "box":
         return max(d, text_width(sym.get("token") or "", fs) + 0.45 * d), d
+    if kind == "custom":
+        a = float(sym.get("aspect") or 1.0)
+        return (1.2 * d, 1.2 * d / a) if a >= 1 else (1.2 * d * a, 1.2 * d)
     return {
         "circle": (d, d), "fuse": (0.75 * d, 0.25 * d), "lamp": (0.7 * d, 0.7 * d),
         "lamps": (2.7 * d, 0.7 * d), "selector": (0.6 * d, 0.6 * d), "split": (0.9 * d, 0.9 * d),
@@ -82,9 +85,10 @@ class _Frame:
     def p(self, u: float, v: float) -> Pt:
         return self.c + self.ux * u + self.uy * v
 
-    def poly(self, pts: list[tuple[float, float]], closed: bool = False, fill: bool = False, lw: float = 1.0) -> None:
+    def poly(self, pts: list[tuple[float, float]], closed: bool = False, fill: bool = False, lw: float = 1.0,
+             ink: bool = False) -> None:
         self.ops.append({"op": "poly", "pts": [tuple(self.p(u, v)) for u, v in pts], "closed": closed, "fill": fill,
-                         "color": self.color, "width": self.width * lw})
+                         "color": self.color, "width": self.width * lw, "ink": ink})
 
     def line(self, u0: float, v0: float, u1: float, v1: float, lw: float = 1.0) -> None:
         self.poly([(u0, v0), (u1, v1)], lw=lw)
@@ -127,17 +131,19 @@ def draw(kind: str, c: Pt, w: float, h: float, ux: Pt, uy: Pt, sym: dict[str, An
     def reach(vec: Pt) -> float:   # half the body's size along a page direction
         return abs(w / 2 * (ux.x * vec.x + ux.y * vec.y)) + abs(h / 2 * (uy.x * vec.x + uy.y * vec.y))
 
-    def put(q: Pt, s: str, size_: float) -> None:
+    def put(q: Pt, s: str, size_: float, name: bool = False) -> None:
         texts.append(text(pymupdf.Rect(q.x - 0.01, q.y - 0.01, q.x + 0.01, q.y + 0.01), s, size_, tcol, rot,
                           squeeze=squeeze))
+        if name:      # the symbol's name beside it: Edit PDF may move it to a free side (pdf_editor._place_names)
+            texts[-1]["name"] = True
 
     def beside(s: str, size_: float = fs) -> None:   # to the right of the body, on screen
         if s:
-            put(c + sx * (reach(sx) + 0.35 * size_ + text_width(s, size_, squeeze) / 2), s, size_)
+            put(c + sx * (reach(sx) + 0.35 * size_ + text_width(s, size_, squeeze) / 2), s, size_, True)
 
     def above(s: str, size_: float = fs) -> None:    # above the body, on screen
         if s:
-            put(c - sy * (reach(sy) + 0.55 * size_), s, size_)
+            put(c - sy * (reach(sy) + 0.55 * size_), s, size_, True)
 
     def name(s: str, size_: float = fs) -> None:
         """A device on a sideways wire gets its name above it (the wire runs on both sides),
@@ -157,7 +163,7 @@ def draw(kind: str, c: Pt, w: float, h: float, ux: Pt, uy: Pt, sym: dict[str, An
 
     if rating and kind in ("circle", "meters", "box", "lamp", "lamps", "selector"):
         # meters write their range on the left ("0-1500A"), like the drawings do
-        put(c - sx * (reach(sx) + 0.35 * fs + text_width(rating, fs, squeeze) / 2), rating, fs)
+        put(c - sx * (reach(sx) + 0.6 * fs + text_width(rating, fs, squeeze) / 2), rating, fs)
     if kind == "circle":
         f.circle(0, 0, min(hw, hh))
         write(0, 0, token, fit=w * 0.78)
@@ -189,7 +195,11 @@ def draw(kind: str, c: Pt, w: float, h: float, ux: Pt, uy: Pt, sym: dict[str, An
                 f.line(cu + r * 1.05 * ca, r * 1.05 * sa, cu + r * 1.6 * ca, r * 1.6 * sa, lw=0.8)
             letters = sym.get("letters") or []
             if i < len(letters):
+                write(cu, -(r * 1.6 + 0.55 * fs), letters[i], fs * 0.9)
+                other = texts.pop().get("origin")
                 write(cu, r * 1.6 + 0.55 * fs, letters[i], fs * 0.9)
+                if other is not None:
+                    texts[-1]["alt"] = other     # the same letter on the other side: Edit PDF may use that side
     elif kind == "selector":
         r = min(hw, hh)
         f.circle(0, 0, r)
@@ -298,6 +308,18 @@ def draw(kind: str, c: Pt, w: float, h: float, ux: Pt, uy: Pt, sym: dict[str, An
         f.dashed(-hw + 2 * r, 0, 0, 0)
         f.arc(0, 0, hh, -90, 90)
         name(named(sym.get("label") or ""))
+    elif kind == "custom":     # the user's own symbol: filled outlines (ink), holes white, y of the file is up
+        import registry
+        out = registry.get().custom_symbol(sym.get("key") or "")
+        k = max(w, h)
+        f.rect(-hw, -hh, hw, hh)   # white backing (no ink): the wire under it is covered
+        f.ops[-1]["color"] = (1, 1, 1)
+        # one path, filled even-odd: the holes are part of it, so no separate white piece can be lost
+        rings = [[tuple(f.p(x * k, -y * k)) for x, y in pts] for pts in out.get("paths") or [] if len(pts) >= 3]
+        if rings:
+            f.ops.append({"op": "poly", "pts": rings[0], "rings": rings, "closed": True, "fill": True,
+                          "color": f.color, "width": 0.0, "ink": True})
+        name(named(sym.get("label") or token))
     if sym.get("prefix"):      # "D" written before a digital relay
         put(c - sx * (reach(sx) + 0.3 * fs + text_width(sym["prefix"], fs, squeeze) / 2), sym["prefix"], fs)
     return f.ops + texts
@@ -307,7 +329,13 @@ def apply_ops(page: pymupdf.Page, ops: list[dict[str, Any]]) -> None:
     """Draw the poly / circle ops (white fill where asked), in order."""
     for o in ops:
         fill = (o["color"] if o.get("ink") else (1, 1, 1)) if o.get("fill") else None
-        if o["op"] == "poly":
+        if o["op"] == "poly" and o.get("rings"):     # a custom symbol: outlines with holes, filled even-odd
+            sh = page.new_shape()
+            for ring in o["rings"]:
+                sh.draw_polyline([Pt(p) for p in ring + [ring[0]]])
+            sh.finish(color=None, fill=o["color"], even_odd=True, closePath=True)
+            sh.commit(overlay=True)
+        elif o["op"] == "poly":
             page.draw_polyline([Pt(p) for p in o["pts"]], color=o["color"], fill=fill, width=o["width"],
                                closePath=o.get("closed", False), overlay=True)
         elif o["op"] == "circle":

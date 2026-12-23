@@ -1,0 +1,4 @@
+# Components added from the app (Add component). Written by the app: edit them there.
+# Same fields as components.yaml, plus placement (breaker | on_line | beside_line) and bom_items.
+# Symbols: config/symbols/<key>.json (outline) and <key>.png (the uploaded picture).
+components: {}

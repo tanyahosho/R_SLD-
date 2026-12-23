@@ -58,7 +58,7 @@ def other_details(sld: SLD) -> dict[str, Any]:
     # Testing: counted from the drawing
     feeders = [f for s in sld.sections for f in [*s.feeders, *s.motors]]
     ef_ocr = sum(1 for f in feeders if "PROTECTION" in f.extras)
-    ef_ocr += sum(1 for p in incomers if p.protection and p.breaker in ("ACB", "MCCB"))
+    ef_ocr += sum(1 for p in incomers if p.protection and p.breaker in ("ACB", "MCCB") and (p.has("OC") or p.has("EF")))
     elr = sum(1 for f in feeders if "ELR" in f.extras)
     testing = {"EF": 0, "OCR": 0, "EF_OCR": ef_ocr, "ELR": elr}
 

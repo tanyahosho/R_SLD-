@@ -1,12 +1,15 @@
-"""Compare several SLDs: read each upload (JSON, image or PDF) into an SLD, build its BOM,
-then line the BOMs up side by side. Drawings are read without AI (PDF text, else free OCR);
+"""Compare several SLDs and BOMs: read each upload (JSON, image or PDF) into an SLD and build its BOM,
+or read a BOM sheet (Excel / CSV) as it is, then line the BOMs up side by side. Drawings are read without AI (PDF text, else free OCR);
 numbers come from code. The LLM only answers chat questions about the comparison."""
 from __future__ import annotations
 
 import base64
 import binascii
+import csv
+import io
 import json
 import os
+import re
 from typing import Any
 
 from pydantic import ValidationError
@@ -14,7 +17,7 @@ from pydantic import ValidationError
 import llm
 import ocr_reader
 import pdf_reader
-from bom_engine import MAIN, bom_counts, build_bom
+from bom_engine import BUSBAR, ENCL, MAIN, METER, bom_counts, build_bom
 from other import other_details
 from schema import SLD, IncomerParams
 
@@ -23,6 +26,7 @@ MAX_PANELS = 200       # panels across all uploaded SLDs
 MAX_BYTES = 30 * 1024 * 1024
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
 PDF_TYPE = "application/pdf"
+BOM_EXT = (".xlsx", ".xlsm", ".csv")   # a BOM sheet, compared as it is
 
 
 class CompareError(ValueError):
@@ -111,7 +115,7 @@ def _ocr(name: str, raw: bytes, is_pdf: bool, why: str) -> list[tuple[str, SLD, 
                 got[0][2].append(f"This scanned PDF has {total} pages; OCR read the first {len(pages)} "
                                  "(each scanned page takes a while). A PDF exported from CAD is read in full.")
             for _, _, notes, _ in got:
-                notes[:1] = [notes[0].replace("Read from the PDF text", "Read by OCR (no AI)")] if notes else []
+                notes[:1] = [notes[0].replace("Read from the PDF text", "Read by OCR")] if notes else []
                 notes.append("OCR can misread small or blurry text. Please check the values.")
             return _panels(name, got, "ocr")
         except pdf_reader.NoSldText:
@@ -165,7 +169,138 @@ def read_sld(name: str, mime: str, data_b64: str) -> list[tuple[str, SLD, str, l
         return [(name, sld, "json", [], None)]
     if kind in IMAGE_TYPES:
         return _ocr(name, raw, False, "")
-    raise CompareError("Upload a JSON, JPG, PNG, WEBP or PDF file.")
+    raise CompareError("Upload an SLD (PDF, JPG, PNG, WEBP or JSON) or a BOM (XLSX or CSV).")
+
+
+# ------------------------------------------------------------------ BOM sheets
+
+def is_bom(name: str) -> bool:
+    return name.lower().endswith(BOM_EXT)
+
+
+_H_QTY = re.compile(r"\b(qty|quantity|qnty|quan)\b", re.I)
+_H_ITEM = re.compile(r"\b(item|description|particulars?|material|component|equipment)\b", re.I)
+_H_NOT_ITEM = re.compile(r"\b(no|sr|s\.?no|code|ref)\b\.?|#", re.I)
+_H_SPEC = re.compile(r"\b(spec\w*|rating|details?|size|type)\b", re.I)
+_H_CAT = re.compile(r"^\s*(category|group)\b", re.I)
+_H_UNIT = re.compile(r"^\s*(unit|uom|u\.o\.m\.?)\s*$", re.I)
+_TOTAL = re.compile(r"^\s*(sub\s*-?\s*)?total\b|grand\s+total", re.I)
+
+
+def _cells(v: Any) -> str:
+    return "" if v is None else str(v).strip()
+
+
+def _header_map(row: list[str]) -> dict[str, int] | None:
+    """Which column holds what, if this row is a BOM header (it needs a qty and an item column)."""
+    cols: dict[str, int] = {}
+    for i, h in enumerate(row):
+        if not h or len(h) > 40:
+            continue
+        if "qty" not in cols and _H_QTY.search(h) and "price" not in h.lower():
+            cols["qty"] = i
+        elif "item" not in cols and _H_ITEM.search(h) and not _H_NOT_ITEM.search(h):
+            cols["item"] = i
+        elif "spec" not in cols and _H_SPEC.search(h):
+            cols["spec"] = i
+        elif "category" not in cols and _H_CAT.search(h):
+            cols["category"] = i
+        elif "unit" not in cols and _H_UNIT.search(h):
+            cols["unit"] = i
+    return cols if "qty" in cols and "item" in cols else None
+
+
+def _guess_category(text: str) -> str:
+    t = text.upper()
+    if re.search(r"\bBUS\s*-?BAR|\bBUSBAR", t):
+        return BUSBAR
+    if re.search(r"AMMETER|VOLTMETER|\bMETER|\bMFM\b|\bCT\b|SELECTOR|INDICAT|\bLAMP|\bVAF\b|\bKWH", t):
+        return METER
+    if re.search(r"\b(ACB|MCCB|MCB|RCCB|RCBO|ELCB|ELR|SFU|FSU|SDF|FUSE|ISOLATOR|CONTACTOR|CHANGE\s*-?OVER|ATS|VCB)\b", t):
+        return MAIN
+    if re.search(r"ENCLOSURE|CUBICLE|PANEL\s+BOARD|CABINET", t):
+        return ENCL
+    return "Other"
+
+
+def _num(v: Any) -> float | None:
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)", _cells(v))
+    return float(m.group(1)) if m else None
+
+
+def _sheets(name: str, raw: bytes) -> list[tuple[str, list[list[Any]]]]:
+    if name.lower().endswith(".csv"):
+        text = raw.decode("utf-8-sig", errors="replace")
+        return [(name, list(csv.reader(io.StringIO(text))))]
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    except Exception:
+        raise CompareError("The Excel file could not be opened. Save it as .xlsx and upload it again.") from None
+    out = [(ws.title, [list(r) for r in ws.iter_rows(values_only=True)]) for ws in wb.worksheets]
+    wb.close()
+    # this app's own BOM export: the consolidated sheet is the whole BOM once (the other repeats it by section)
+    out.sort(key=lambda s: 0 if "consolidated" in s[0].lower() else 1)
+    return out
+
+
+def read_bom(name: str, data_b64: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """A BOM sheet (Excel / CSV) -> BOM rows as they are written, no AI. The first sheet with a header
+    row that has a qty column and an item / description column is read."""
+    raw = _decode(data_b64)
+    for title, rows in _sheets(name, raw):
+        for h in range(min(len(rows), 40)):
+            cols = _header_map([_cells(v) for v in rows[h]])
+            if not cols:
+                continue
+            got: list[dict[str, Any]] = []
+            for r in rows[h + 1:]:
+                cell = lambda k: _cells(r[cols[k]]) if k in cols and cols[k] < len(r) else ""  # noqa: E731
+                item, spec = cell("item"), cell("spec")
+                qty = _num(r[cols["qty"]]) if cols["qty"] < len(r) else None
+                if not item or not qty or qty <= 0 or _TOTAL.search(item):
+                    continue
+                got.append({"section_id": "BOM", "section_name": title, "category": cell("category")
+                            or _guess_category(f"{item} {spec}"), "item": item, "spec": spec, "qty": qty,
+                            "unit": _unit(cell("unit")), "tags": ""})
+            if got:
+                notes = [f"Sheet '{title}', read as written."]
+                if "category" not in cols:
+                    notes.append("The sheet has no Category column: categories were guessed from the item names.")
+                return got, notes
+    raise CompareError("No BOM table was found. The sheet needs a header row with a Qty column and an "
+                       "Item or Description column.")
+
+
+def analyse_bom(name: str, rows: list[dict[str, Any]], notes: list[str] | None = None) -> dict[str, Any]:
+    """One uploaded BOM -> the same shape as an analysed SLD, without a drawing."""
+    return {
+        "name": name, "source": "bom", "sld": None, "bom": rows, "counts": {},
+        "summary": {"incomers": [], "busbars": [], "supply": "", "sections": 0, "feeders": 0, "motors": 0,
+                    "main_devices": int(sum(r["qty"] for r in rows if r["category"] == MAIN)),
+                    "bom_lines": len(rows), "enclosure": ""},
+        "other": None, "notes": notes or [],
+    }
+
+
+# the same component written in a different order or case still lines up ("MCCB" + "630A TPN" = "630A TPN MCCB")
+_STOP = {"NO", "NOS", "OF", "WITH", "CW", "AND", "THE", "FOR"}
+_UNITS = {"NO": "No", "NOS": "No", "NUMBER": "No", "NUMBERS": "No", "EA": "No", "EACH": "No", "PC": "No",
+          "PCS": "No", "SET": "Set", "SETS": "Set", "M": "m", "MTR": "m", "MTRS": "m", "METER": "m",
+          "METRE": "m", "RMT": "m", "LOT": "Lot", "LS": "Lot"}
+
+
+def _unit(text: Any) -> str:
+    u = re.sub(r"[^A-Z]", "", str(text or "").upper())
+    return _UNITS.get(u, str(text).strip() if u else "No")
+
+
+def _match_key(row: dict[str, Any]) -> tuple[str, str]:
+    text = re.sub(r"\bAMPS?\b", "A", f"{row['item']} {row['spec']}".upper()).replace("C/W", " ")
+    toks = sorted(t for t in re.findall(r"[A-Z0-9.]+", text) if t not in _STOP)
+    return " ".join(toks), _unit(row.get("unit", ""))
 
 
 def _summary(sld: SLD, lines: list[Any], other: dict[str, Any]) -> dict[str, Any]:
@@ -204,13 +339,13 @@ def compare(items: list[dict[str, Any]]) -> dict[str, Any]:
     """Line up whole SLDs: every panel's BOM is added into its SLD (``sld_index``), then one row per
     (category, item, spec, unit) with a qty per SLD. Panels of the same SLD are never compared."""
     n = _n_slds(items)
-    rows: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
     for it in items:
         idx = it.get("sld_index", 0)
         for ln in it["bom"]:
-            key = (ln["category"], ln["item"], ln["spec"], ln["unit"])
-            row = rows.setdefault(key, {"category": key[0], "item": key[1], "spec": key[2], "unit": key[3],
-                                        "qty": [0] * n})
+            key = _match_key(ln)
+            row = rows.setdefault(key, {"category": ln["category"], "item": ln["item"], "spec": ln["spec"],
+                                        "unit": ln["unit"], "qty": [0] * n})
             row["qty"][idx] += ln["qty"]
     out = []
     for row in rows.values():
@@ -247,9 +382,11 @@ def chat_context(items: list[dict[str, Any]], table: dict[str, Any]) -> dict[str
             "panels": [{"panel": p["name"], **p["summary"]} for p in panels],
         })
     return {
-        "note": "Each SLD is a whole drawing (all pages). Compare SLD against SLD, not panels within one SLD.",
+        "note": "Each uploaded file is a whole SLD drawing (all pages) or a BOM sheet (source 'bom', no drawing). "
+                "Compare file against file, not panels within one SLD.",
         "slds": slds,
         "bom_differences": [r for r in table["rows"] if r["status"] != "same"][:300],
         "bom_same_count": table["stats"]["same"],
-        "sld_data": [{"sld": f"SLD {it.get('sld_index', 0) + 1}", "panel": it["name"], **it["sld"]} for it in items][:40],
+        "sld_data": [{"sld": f"SLD {it.get('sld_index', 0) + 1}", "panel": it["name"], **it["sld"]}
+                     for it in items if it.get("sld")][:40],
     }

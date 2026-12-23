@@ -15,6 +15,7 @@ const EXAMPLES = [
 ]
 const AREA_EXAMPLES = ['Erase the selected area', 'Add text "SPARE"', 'Remove the ammeter']
 
+
 const KIND_LABEL: Record<PdfChange['kind'], string> = {
   remove: 'Remove',
   replace: 'Change',
@@ -46,7 +47,8 @@ const time = (iso: string) => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-export function PdfEditView({ hidden }: { hidden: boolean }) {
+/** fresh: opened again by New drawing (top bar): starts empty */
+export function PdfEditView({ hidden, fresh = false }: { hidden: boolean; fresh?: boolean }) {
   const [info, setInfo] = useState<PdfInfo | null>(null)
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
@@ -74,10 +76,14 @@ export function PdfEditView({ hidden }: { hidden: boolean }) {
 
   /* offer the last file again after a reload */
   useEffect(() => {
+    if (fresh) {
+      store.set(null)   // opened again by New drawing: start empty, without offering the last file
+      return
+    }
     const id = store.get()
     if (!id) return
     pdfApi.info(id).then(setResume, () => store.set(null))
-  }, [])
+  }, [fresh])
 
   const open = async (file: File | undefined) => {
     if (!file) return
@@ -145,7 +151,7 @@ export function PdfEditView({ hidden }: { hidden: boolean }) {
     setBusy('apply')
     setError('')
     try {
-      const out = await pdfApi.apply(info.id, plan.plan_id, ids, planPrompt)
+      const out = await pdfApi.apply(info.id, plan.plan_id, ids, planPrompt, viewer.current?.moves() ?? {})
       setInfo(out)
       setPlan(null)
       setPrompt('')
@@ -240,43 +246,58 @@ export function PdfEditView({ hidden }: { hidden: boolean }) {
   if (!info) {
     return (
       <main className="main pe-main pe-empty-main" hidden={hidden}>
+        {/* A blank drawing sheet: the drop area on top, a revision block below listing what you can ask for */}
         <div
-          className={`pe-drop${dragOver ? ' pe-drop-on' : ''}`}
+          className={`pe-sheet${dragOver ? ' pe-sheet-on' : ''}`}
           onDragOver={(e) => {
             e.preventDefault()
             setDragOver(true)
           }}
-          onDragLeave={() => setDragOver(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false)
+          }}
           onDrop={(e) => {
             e.preventDefault()
             setDragOver(false)
             void open(e.dataTransfer.files[0])
           }}
         >
-          <svg className="pe-drop-art" viewBox="0 0 120 64" aria-hidden>
-            <path d="M6 40H38M58 40H114" />
-            <circle cx="48" cy="40" r="10" />
-            <text x="48" y="44.5">A</text>
-            <path className="pe-drop-cloud" d={'M30 22 a6 6 0 0 1 11 -2 a6 6 0 0 1 11 0 a6 6 0 0 1 11 2 a6 6 0 0 1 3 10 a6 6 0 0 1 0 12 a6 6 0 0 1 -3 10 a6 6 0 0 1 -11 2 a6 6 0 0 1 -11 0 a6 6 0 0 1 -11 -2 a6 6 0 0 1 -3 -10 a6 6 0 0 1 0 -12 a6 6 0 0 1 3 -10Z'} />
-          </svg>
-          <h2>Edit an SLD PDF</h2>
-          <p>
-            Upload the drawing, then tell it what to change: replace an ammeter with a voltmeter, remove a
-            meter, change a rating. You check every change on the drawing before it is applied, and download
-            the new PDF.
-          </p>
-          <div className="pe-drop-actions">
-            <button className="btn" onClick={() => fileRef.current?.click()} disabled={opening}>
-              {opening ? 'Opening…' : 'Choose PDF'}
-            </button>
-            {resume && (
-              <button className="btn btn-quiet" onClick={() => start(resume)} disabled={opening}>
-                Continue with {resume.name}
-              </button>
-            )}
+          <div className="pe-sheet-drop">
+            <div className="pe-sheet-text">
+              <h2>Edit an SLD PDF</h2>
+              <p>
+                Upload the drawing and write the change in plain words. Each change is marked on the drawing
+                for you to check before it is applied. Then download the new PDF.
+              </p>
+              <div className="pe-sheet-actions">
+                <button className="btn" onClick={() => fileRef.current?.click()} disabled={opening}>
+                  {opening ? 'Opening…' : 'Choose PDF'}
+                </button>
+                <span className="pe-sheet-hint">{dragOver ? 'Drop to open the file' : 'or drop the file here'}</span>
+              </div>
+              <p className="pe-sheet-limits">PDF, PNG or JPG, up to 80 MB.</p>
+            </div>
+            <svg className="pe-sheet-art" viewBox="0 0 150 96" aria-hidden>
+              <path className="pe-art-bus" d="M4 52H59M91 52H146" />
+              <circle cx="75" cy="52" r="16" />
+              <text x="75" y="58">V</text>
+              <path className="pe-art-cloud" pathLength={1} d="M50 30a9 9 0 0 1 16-4a9 9 0 0 1 16 0a9 9 0 0 1 16 4a9 9 0 0 1 3 14a9 9 0 0 1 0 16a9 9 0 0 1-3 14a9 9 0 0 1-16 4a9 9 0 0 1-16 0a9 9 0 0 1-16-4a9 9 0 0 1-3-14a9 9 0 0 1 0-16a9 9 0 0 1 3-14Z" />
+              <path className="pe-art-delta" d="M108 14L119 32H97Z" />
+              <text className="pe-art-delta-no" x="108" y="29.5">1</text>
+            </svg>
           </div>
-          <p className="pe-drop-hint">or drop the file here. PDF, PNG or JPG, up to 80 MB.</p>
-          {error && <p className="pe-alert" role="alert">{error}</p>}
+
+          {resume && (
+            <div className="pe-sheet-resume">
+              <p>
+                Last opened: <b title={resume.name}>{resume.name}</b>
+                <span>{resume.pages.length === 1 ? '1 page' : `${resume.pages.length} pages`}{resume.versions.length > 1 ? `, ${resume.versions.length} versions` : ''}</span>
+              </p>
+              <button className="btn btn-quiet btn-small" onClick={() => start(resume)} disabled={opening}>Continue editing</button>
+            </div>
+          )}
+
+          {error && <p className="pe-alert pe-sheet-alert" role="alert">{error}</p>}
           <input ref={fileRef} type="file" accept={ACCEPT} hidden onChange={(e) => void open(e.target.files?.[0] ?? undefined)} />
         </div>
       </main>

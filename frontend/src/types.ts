@@ -82,6 +82,8 @@ export interface GenerateResult {
   suggestion?: FixSuggestion | null
   /** Other section of the panel (mainbar, busbar, busduct header, testing, enclosure), worked out by the backend */
   other?: OtherDetails
+  /** Where each part of the panel is on the JPG ("S1:BRK", "F3", "BUS"...): [x, y, w, h], fractions from the top-left */
+  regions?: Record<string, number[]>
 }
 
 export interface OtherDetails {
@@ -121,12 +123,30 @@ export interface ChatResult {
   read?: { text: string; list: string[] }
 }
 
+/** The rows of one panel as they are in the uploaded Excel, shown beside its drawing. */
+export interface ExcelSource {
+  sheet: string
+  header: string[]
+  rows: string[][]
+  /** rows left out of `rows` (very long panels) */
+  more: number
+  /** rows edited in the app: 'new' (added) or 'changed', '' as uploaded; kept to highlight them */
+  marks?: RowMark[]
+  /** each row's cells as last read as a part: an edited row the app cannot read stays that part, with the typed text */
+  basis?: (string[] | null)[]
+}
+
+export type RowMark = '' | 'new' | 'changed'
+
 export interface ExcelPanel {
   name: string
   sld: Sld | null
   read_as: string[]
   notes: string[]
   error: string | null
+  source?: ExcelSource
+  /** row index in source.rows -> the parts of the drawing it made (keys of GenerateResult.regions) */
+  links?: Record<string, string[]>
 }
 
 export interface ExcelResult {
@@ -136,7 +156,13 @@ export interface ExcelResult {
 }
 
 /** Every panel of an Excel BOM drawn into one multi-page PDF */
-export interface SetSheet { image_url: string; thumb_url: string; panels: string[] }
+export interface SetSheet {
+  image_url: string
+  thumb_url: string
+  panels: string[]
+  /** panel name -> its parts on this sheet ({"S1:BRK": [x, y, w, h]}, fractions of the sheet), to highlight an Excel row */
+  regions?: Record<string, Record<string, number[]>>
+}
 export interface SetResult {
   ok: boolean
   errors: string[]
@@ -154,6 +180,8 @@ export interface AppConfig {
   options: Record<string, unknown> & {
     feeder_types: OptionItem[]
     feeder_extras: OptionItem[]
+    /** components added from the app that can sit on the Incoming line */
+    incoming_extras?: OptionItem[]
     feeder_ends: OptionItem[]
     enclosure_wp: OptionItem[]
     enclosure_types: OptionItem[]
@@ -192,6 +220,8 @@ export interface SavedChatSummary {
   mode: 'guided' | 'quick'
   updated: string
   drawing_no: string | null
+  /** name of the Excel BOM uploaded in this chat */
+  excel_file?: string | null
 }
 
 /** The chat content the frontend saves. */
@@ -200,6 +230,31 @@ export interface SavedChatData {
   wiz: { state: WizardState; step: Step } | null
   result: GenerateResult | null
   pageOverride: string
+  /** the uploaded Excel BOM of this chat: its panels, the panel on screen and all panels drawn together */
+  excel?: SavedExcel | null
+  /** drawings made earlier in this chat, kept when a new one was made (a new Excel, or a new prompt) */
+  earlier?: EarlierDrawing[]
+  /** number of the drawing on screen, counted in this chat from 1 */
+  drawingN?: number
+}
+
+/** A drawing made earlier in a chat, with the Excel it came from: opened again from "Drawings in this chat". */
+export interface EarlierDrawing {
+  n: number
+  label: string
+  result: GenerateResult | null
+  pageOverride: string
+  excel: SavedExcel | null
+}
+
+export interface SavedExcel {
+  file: string
+  name: string
+  panels: ExcelPanel[]
+  /** name of the panel on screen, if any */
+  open: string | null
+  setView: SetView | null
+  drawView: 'all' | 'one'
 }
 
 /** The backend stores `data` flat, next to id / title / mode / updated. */
@@ -226,17 +281,18 @@ export interface PanelRegion { page: number; x: number; y: number; w: number; h:
 export interface CompareItem {
   name: string
   /** 'json' = SLD file, 'pdf' = PDF text read by rules, 'ocr' = picture read by free OCR + rules (no AI),
-   *  'ai' = read by AI (only when the backend allows it) */
-  source: 'json' | 'pdf' | 'ocr' | 'ai'
+   *  'ai' = read by AI (only when the backend allows it), 'bom' = a BOM sheet (Excel / CSV) read as written */
+  source: 'json' | 'pdf' | 'ocr' | 'ai' | 'bom'
   /** What the reader found or could not find, shown in the chat */
   notes: string[]
-  sld: Sld
+  /** null for an uploaded BOM sheet: it has no SLD */
+  sld: Sld | null
   bom: BomRow[]
   counts: Record<string, unknown>
   summary: CompareSummary
   /** Set for panels read from a PDF or picture, so the viewer can show just that panel */
   region?: PanelRegion | null
-  other: OtherDetails
+  other: OtherDetails | null
   /** Which uploaded SLD this panel belongs to. One file = one SLD, however many pages or panels. */
   sld_index: number
 }
@@ -248,7 +304,7 @@ export interface CompareRow {
   unit: string
   /** Quantity in each SLD, same order as the items */
   qty: number[]
-  /** same = identical everywhere, qty = in all SLDs with different quantities, only = missing from some */
+  /** same = identical everywhere, qty = in all SLDs with different quantities, only = not in every file */
   status: 'same' | 'qty' | 'only'
 }
 
@@ -256,3 +312,61 @@ export interface CompareTable {
   rows: CompareRow[]
   stats: { total: number; same: number; qty: number; only: number }
 }
+
+/** Components the user added from the app (My components). */
+export type Placement = 'breaker' | 'on_line' | 'beside_line'
+
+/** Symbol outline traced from a picture: centred on 0, longer side 1, y up; holes cut out even-odd. */
+export interface SymbolOutline {
+  paths: [number, number][][]
+  depth: number[]
+  aspect: number
+}
+
+export interface BomItemIn {
+  item: string
+  spec: string
+  qty: number
+  unit: string
+}
+
+export interface UserComponent {
+  id: string
+  name: string
+  label: string
+  description: string
+  rating: string
+  words: string[]
+  category: string
+  placement: Placement
+  rating_style: string
+  bom_items: BomItemIn[]
+  symbol: SymbolOutline | null
+}
+
+export interface UserComponentIn {
+  name: string
+  label: string
+  words: string
+  description: string
+  rating: string
+  placement: Placement
+  category: string
+  rating_style: string
+  bom_items: BomItemIn[]
+  image: string | null
+}
+
+/** Every panel of an Excel drawn together, shown in the Drawing section */
+export interface SetView {
+  pdf_url: string
+  excel_url: string
+  page: string
+  drawing_no: string
+  sheets: SetSheet[]
+  /** panels left out of the drawing, with why */
+  skipped: string[]
+}
+
+/** One panel of the uploaded Excel, for the panel list in the Drawing section */
+export interface PanelChoice { index: number; name: string; error: string | null }

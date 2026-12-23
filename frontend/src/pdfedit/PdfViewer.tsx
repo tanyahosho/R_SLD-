@@ -1,7 +1,8 @@
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import * as pdfjs from 'pdfjs-dist'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { toApp } from '../uiZoom'
 import type { AreaSelection, Box, PdfChange } from './api'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -15,6 +16,8 @@ export interface ViewerHandle {
   zoomBy: (factor: number) => void
   setZoom: (scale: number) => void
   fit: (mode: 'width' | 'page') => void
+  /** where each dragged cloud was put and its size: change id -> [dx, dy, k] (page fractions, k = 1 as planned) */
+  moves: () => Record<string, number[]>
 }
 
 interface Props {
@@ -127,7 +130,8 @@ const PageCanvas = memo(function PageCanvas({ doc, index, w, h, scale, near, tic
   const detail = useRef<HTMLCanvasElement>(null)
   const painted = useRef<{ doc: PDFDocumentProxy | null; rs: number }>({ doc: null, rs: 0 })
   const [ready, setReady] = useState(false)
-  const [box, setBox] = useState<Region | null>(null)
+  // the sharp part, with the scale it was drawn at: while zooming it is stretched to stay in place
+  const [box, setBox] = useState<(Region & { s: number }) | null>(null)
 
   const dpr = window.devicePixelRatio || 1
   const cap = Math.sqrt(MAX_PIXELS / (w * h))
@@ -177,7 +181,7 @@ const PageCanvas = memo(function PageCanvas({ doc, index, w, h, scale, near, tic
         const k = want / scale // device px per CSS px
         const region = { x: v.x * k, y: v.y * k, w: v.w * k, h: v.h * k }
         if (await paint(detail.current, page, want, region, (t) => (task = t))) {
-          if (!cancelled) setBox(v)
+          if (!cancelled) setBox({ ...v, s: scale })
         }
       } catch (e) {
         if (!cancelled && !ignorable(e)) setBox(null)
@@ -197,7 +201,8 @@ const PageCanvas = memo(function PageCanvas({ doc, index, w, h, scale, near, tic
         ref={detail}
         className="pv-detail"
         aria-hidden
-        style={box ? { left: box.x, top: box.y, width: box.w, height: box.h } : { display: 'none' }}
+        style={box ? { left: box.x * scale / box.s, top: box.y * scale / box.s, width: box.w * scale / box.s, height: box.h * scale / box.s }
+          : { display: 'none' }}
       />
     </>
   )
@@ -228,6 +233,54 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
   const [draft, setDraft] = useState<AreaSelection | null>(null)
   const [tick, setTick] = useState(0)
   const drag = useRef<Drag | null>(null)
+  // clouds can be dragged: the change is then made where its cloud was put
+  // per dragged / resized cloud: [dx, dy] moved (page fractions) and k, its size (1 = as planned)
+  const [cloudOff, setCloudOff] = useState<Record<string, [number, number, number]>>({})
+  const cloudOffRef = useRef(cloudOff)
+  cloudOffRef.current = cloudOff
+  const cloudDrag = useRef<{ id: string; x: number; y: number; ox: number; oy: number; W: number; H: number; moved: boolean } | null>(null)
+  const startCloudDrag = (e: ReactPointerEvent, id: string, W: number, H: number) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    const [ox, oy, k = 1] = cloudOff[id] ?? [0, 0, 1]
+    cloudDrag.current = { id, x: e.clientX, y: e.clientY, ox, oy, W, H, moved: false }
+    const move = (ev: PointerEvent) => {
+      const d = cloudDrag.current
+      if (!d) return
+      const dx = ev.clientX - d.x
+      const dy = ev.clientY - d.y
+      if (!d.moved && Math.hypot(dx, dy) < 4) return
+      d.moved = true
+      setCloudOff((o) => ({ ...o, [d.id]: [d.ox + dx / d.W, d.oy + dy / d.H, k] }))
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      // a drag is not a click: keep the cloud's on/off as it was
+      setTimeout(() => { cloudDrag.current = null }, 0)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }  /** The handle on a cloud's corner: drag away from its centre to make it bigger, towards it to make it smaller. */
+  const startCloudResize = (e: ReactPointerEvent, id: string, cx: number, cy: number) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    const [ox, oy, k0 = 1] = cloudOff[id] ?? [0, 0, 1]
+    const d0 = Math.max(8, Math.hypot(e.clientX - cx, e.clientY - cy))
+    cloudDrag.current = { id, x: e.clientX, y: e.clientY, ox, oy, W: 1, H: 1, moved: true }
+    const move = (ev: PointerEvent) => {
+      const k = clamp(k0 * Math.hypot(ev.clientX - cx, ev.clientY - cy) / d0, 0.3, 4)
+      setCloudOff((o) => ({ ...o, [id]: [ox, oy, k] }))
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      setTimeout(() => { cloudDrag.current = null }, 0)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
   const pending = useRef<null | (() => void)>(null)
   const current = useRef(1)
   const scaleRef = useRef(scale)
@@ -272,11 +325,12 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
     if (!el) return
     next = clamp(next, MIN_ZOOM, MAX_ZOOM)
     const rect = el.getBoundingClientRect()
-    const ax = clientX ?? rect.left + el.clientWidth / 2
-    const ay = clientY ?? rect.top + el.clientHeight / 2
+    // the anchor, in the scroller's own pixels from its top-left (pointer and rect are screen pixels)
+    const ox = clientX === undefined ? el.clientWidth / 2 : toApp(clientX - rect.left)
+    const oy = clientY === undefined ? el.clientHeight / 2 : toApp(clientY - rect.top)
     // which page point is under the anchor?
-    const cx = ax - rect.left + el.scrollLeft
-    const cy = ay - rect.top + el.scrollTop
+    const cx = ox + el.scrollLeft
+    const cy = oy + el.scrollTop
     let idx = 0
     pageEls.current.forEach((pe, i) => {
       if (pe && pe.offsetTop <= cy) idx = i
@@ -288,8 +342,8 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
     pending.current = () => {
       const p2 = pageEls.current[idx]
       if (!p2) return
-      el.scrollLeft = p2.offsetLeft + fx * pages[idx].w * next - (ax - rect.left)
-      el.scrollTop = p2.offsetTop + fy * pages[idx].h * next - (ay - rect.top)
+      el.scrollLeft = p2.offsetLeft + fx * pages[idx].w * next - ox
+      el.scrollTop = p2.offsetTop + fy * pages[idx].h * next - oy
     }
     setFit(nextFit)
     setScale(next)
@@ -331,6 +385,7 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
       }
     },
     zoomBy: (f: number) => zoomAt(scaleRef.current * f, null),
+    moves: () => cloudOffRef.current,
     setZoom: (s: number) => zoomAt(s, null),
     fit: (mode) => zoomAt(fitScale(mode), mode),
   }), [pages, zoomAt, fitScale])
@@ -422,14 +477,28 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
   useEffect(() => {
     const el = scroller.current
     if (!el) return
+    // many wheel / pinch events arrive per frame: add them up and zoom once per frame, so it glides
+    let f = 1
+    let at: [number, number] = [0, 0]
+    let raf = 0
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
-      const f = Math.exp(-e.deltaY * 0.0022)
-      zoomAt(scaleRef.current * f, null, e.clientX, e.clientY)
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY   // lines -> px
+      f *= Math.exp(-clamp(dy, -60, 60) * 0.0025)
+      at = [e.clientX, e.clientY]
+      if (!raf) raf = requestAnimationFrame(() => {
+        raf = 0
+        const k = f
+        f = 1
+        zoomAt(scaleRef.current * k, null, at[0], at[1])
+      })
     }
     el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      cancelAnimationFrame(raf)
+    }
   }, [zoomAt])
 
   /* pointer: pan with the hand, or draw a selection box */
@@ -463,8 +532,8 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
     const el = scroller.current
     if (!d || !el) return
     if (d.kind === 'pan') {
-      el.scrollLeft = d.left - (e.clientX - d.x)
-      el.scrollTop = d.top - (e.clientY - d.y)
+      el.scrollLeft = d.left - toApp(e.clientX - d.x)
+      el.scrollTop = d.top - toApp(e.clientY - d.y)
     } else if (d.page !== undefined && d.fx !== undefined && d.fy !== undefined) {
       const { fx, fy } = pagePoint(d.page, e.clientX, e.clientY)
       setDraft({ page: d.page + 1, box: [Math.min(d.fx, fx), Math.min(d.fy, fy), Math.max(d.fx, fx), Math.max(d.fy, fy)] })
@@ -525,10 +594,15 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
                 <svg className="pv-overlay" width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
                   {marks.map((c) => {
                     const pad = 7
-                    const x0 = c.box[0] * W - pad
-                    const y0 = c.box[1] * H - pad
-                    const x1 = c.box[2] * W + pad
-                    const y1 = c.box[3] * H + pad
+                    const [offX, offY, k = 1] = cloudOff[c.id] ?? [0, 0, 1]
+                    const mx = (c.box[0] + c.box[2]) / 2 + offX   // centre, then half size scaled by k
+                    const my = (c.box[1] + c.box[3]) / 2 + offY
+                    const hw = ((c.box[2] - c.box[0]) / 2) * k
+                    const hh = ((c.box[3] - c.box[1]) / 2) * k
+                    const x0 = (mx - hw) * W - pad
+                    const y0 = (my - hh) * H - pad
+                    const x1 = (mx + hw) * W + pad
+                    const y1 = (my + hh) * H + pad
                     const on = checked.has(c.id)
                     const n = numbered.get(c.id) ?? 0
                     const t = 9 // delta marker half-width
@@ -536,15 +610,26 @@ export const PdfViewer = forwardRef<ViewerHandle, Props>(function PdfViewer(prop
                       <g
                         key={c.id}
                         className={`pv-mark pv-${c.kind}${on ? '' : ' pv-off'}${focusId === c.id ? ' pv-focus' : ''}`}
+                        onPointerDown={(e) => startCloudDrag(e, c.id, W, H)}
                         onClick={(e) => {
                           e.stopPropagation()
+                          if (cloudDrag.current?.moved) return
                           onToggle(c.id)
                           onFocus(c.id)
                         }}
                       >
-                        <title>{`${n}. ${c.title}${on ? '' : ' (will be kept as it is)'}. Click to ${on ? 'skip' : 'include'} it.`}</title>
+                        <title>{`${n}. ${c.title}${on ? '' : ' (will be kept as it is)'}. Click to ${on ? 'skip' : 'include'} it, drag it to make the change there.`}</title>
                         <path className="pv-hit" d={`M${x0} ${y0}H${x1}V${y1}H${x0}Z`} />
                         <path className="pv-cloud" d={cloudPath(x0, y0, x1, y1)} />
+                        {/* resize: a small dot on the corner, shown when the pointer is on the cloud */}
+                        <circle className="pv-size" cx={x1} cy={y1} r={5}
+                          onPointerDown={(e) => {
+                            const r = (e.currentTarget.ownerSVGElement as SVGSVGElement).getBoundingClientRect()
+                            const s = r.width / W   // screen px per svg px
+                            startCloudResize(e, c.id, r.left + mx * W * s, r.top + my * H * s)
+                          }}>
+                          <title>Drag to make the change area bigger or smaller</title>
+                        </circle>
                         <g transform={`translate(${x0 - 2} ${y0 - 4})`}>
                           <path className="pv-delta" d={`M0 ${-2 * t + 2}L${t} 2L${-t} 2Z`} />
                           <text className="pv-delta-n" x={0} y={-2}>{n}</text>

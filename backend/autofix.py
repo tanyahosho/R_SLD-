@@ -140,7 +140,7 @@ def _fix_once(data: dict[str, Any], fixes: list[str]) -> bool:
         idx = next((i for i, s in enumerate(secs) if s["busbar_section"] == bus), 0)
         secs.insert(idx, {"id": "NEW", "type": "INCOMER", "name": "", "busbar_section": bus, "params": params,
                           "feeders": [], "motors": []})
-        fixes.append(f"Added a {rating}A {params['breaker']} {max_poles}P Incomer on {bus}.")
+        fixes.append(f"Added a {rating}A {params['breaker']} {max_poles}P Incoming on {bus}.")
     incomers = [s for s in secs if s["type"] == "INCOMER"]
 
     # 5. Two busbars without a coupler
@@ -160,14 +160,14 @@ def _fix_once(data: dict[str, Any], fixes: list[str]) -> bool:
         if p["rating_a"] < need:
             old = p["rating_a"]
             _set_incomer_rating(p, _pick(need))
-            fixes.append(f"{s['id']}: incomer {old}A -> {p['rating_a']}A {p['breaker']} to carry the connected load.")
+            fixes.append(f"{s['id']}: Incoming {old}A -> {p['rating_a']}A {p['breaker']} to carry the connected load.")
         if p["breaker"] == "ACB" and p["rating_a"] < _acb_min():
             p["breaker"] = "MCCB"
             fixes.append(f"{s['id']}: ACB -> MCCB (ACBs start at {_acb_min()}A).")
         bb = _busbar(data, s["busbar_section"])
         if bb["rating_a"] < p["rating_a"]:
             new = _pick(p["rating_a"])
-            fixes.append(f"Busbar {bb['id']}: {bb['rating_a']}A -> {new}A to match the incomer.")
+            fixes.append(f"Busbar {bb['id']}: {bb['rating_a']}A -> {new}A to match the Incoming.")
             bb["rating_a"] = new
 
     for s in couplers:

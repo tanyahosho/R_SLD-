@@ -94,8 +94,8 @@ def _client() -> tuple[Any, str]:
     key = os.getenv("GEMINI_API_KEY", "").strip()
     model = os.getenv("GEMINI_MODEL", "").strip()
     if not key or key == "your_key_here":
-        raise LLMUnavailable("No AI is set up. Prompts and Excel files are read by rules without AI; "
-                             "for other wording set OLLAMA_MODEL (free local model) in backend/.env.")
+        raise LLMUnavailable("This wording could not be read. Please write the panel item by item, "
+                             "for example: 1600A 4P ACB incoming, 6 nos 250A TPN MCCB for lifts.")
     if not model:
         raise LLMUnavailable("Set GEMINI_MODEL in backend/.env (the name of a Gemini model).")
     from google import genai  # imported lazily so the app runs without a key

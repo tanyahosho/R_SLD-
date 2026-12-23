@@ -16,26 +16,24 @@ interface Props {
   onText: (text: string) => void
   onSkip: () => void
   onBack: () => void
-  onEdit: (index: number) => void
-  onAddMore: () => void
   onGenerate: () => void
   onSend: (text: string) => void
   /** Excel / CSV BOM upload (new drawing from the file) */
   onExcel: (file: File) => void
-  /** After Generate: reopen the drawing as editable sections (no AI) */
-  onEditSections?: () => void
+  /** The panel comes from an Excel BOM: it is changed in the Excel and uploaded again, not edited here */
+  fromExcel?: boolean
 }
 
 const PLACEHOLDER = {
-  quick: 'For example: 1600A 4P ACB incomer with DM, EMS and surge arrester; busbar 2000A copper; '
+  quick: 'For example: 1600A 4P ACB incoming with DM, EMS and surge arrester; busbar 2000A copper; '
     + '6 nos 250A TPN MCCB for lifts with ELR; 4 x 100A MCCB for lighting DB; 2 pumps 15kW star-delta; A1 page',
-  edit: 'Change it, for example: add 2 nos 63A TPN MCCB for AC, remove F3, change F2 to 200A, page A0',
+  edit: 'Change it, for example: add ammeter, add 2 nos 63A TPN MCCB, remove F3, change F2 to 200A, page A0',
 }
 
 const EXCEL_ACCEPT = '.xlsx,.xlsm,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv'
 
-function Composer({ mode, busy, maxChars, onSend, onExcel }: {
-  mode: 'quick' | 'edit'; busy: boolean; maxChars: number; onSend: (t: string) => void; onExcel: (f: File) => void
+function Composer({ mode, busy, maxChars, fromExcel, onSend, onExcel }: {
+  mode: 'quick' | 'edit'; busy: boolean; maxChars: number; fromExcel?: boolean; onSend: (t: string) => void; onExcel: (f: File) => void
 }) {
   const [text, setText] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
@@ -47,50 +45,69 @@ function Composer({ mode, busy, maxChars, onSend, onExcel }: {
   }
   const near = text.length > maxChars * 0.9
   return (
-    <>
-      <form
-        className="dock-row"
-        onSubmit={(e) => {
-          e.preventDefault()
-          send()
+    <form
+      className="composer"
+      onSubmit={(e) => {
+        e.preventDefault()
+        send()
+      }}
+    >
+      <label className="sr-only" htmlFor="composer">Message</label>
+      <textarea
+        id="composer"
+        className="input composer-box"
+        rows={mode === 'quick' ? 5 : 2}
+        maxLength={maxChars}
+        placeholder={PLACEHOLDER[mode]}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            send()
+          }
         }}
-      >
-        <label className="sr-only" htmlFor="composer">Message</label>
-        <textarea
-          id="composer"
-          className="input composer-box"
-          rows={mode === 'quick' ? 5 : 2}
-          maxLength={maxChars}
-          placeholder={PLACEHOLDER[mode]}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault()
-              send()
-            }
-          }}
-        />
-        <button className="btn" type="submit" disabled={busy || !text.trim()}>Send</button>
-      </form>
-      <div className="dock-meta">
-        <span className="dock-excel">
-          <button type="button" className="link-btn" disabled={busy} onClick={() => fileRef.current?.click()}
-            title="An Excel or CSV list with a Qty column and a Description (or Inventory Description) column">
-            {mode === 'quick' ? 'Upload Excel BOM instead' : 'New drawing from Excel BOM'}
-          </button>
-          <input ref={fileRef} type="file" accept={EXCEL_ACCEPT} hidden onChange={(e) => {
-            const f = e.target.files?.[0]
-            e.target.value = ''
-            if (f) onExcel(f)
-          }} />
-        </span>
-        <span>Shift+Enter for a new line</span>
-        <span style={near ? { color: 'var(--phase-r)', fontWeight: 600 } : undefined} aria-live="polite">
-          {text.length} / {maxChars}
-        </span>
+      />
+      <div className="composer-bar">
+        <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => fileRef.current?.click()}
+          title="An Excel or CSV list with a Qty column and a Description (or Inventory Description) column">
+          <svg viewBox="0 0 20 20" aria-hidden><path d="M10 13V3M5.5 7.5 10 3l4.5 4.5M4 16h12" /></svg>
+          {mode === 'quick' ? 'Upload Excel BOM' : fromExcel ? 'Upload updated Excel' : 'New from Excel'}
+        </button>
+        <input ref={fileRef} type="file" accept={EXCEL_ACCEPT} hidden onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (f) onExcel(f)
+        }} />
+        <span className="spacer" />
+        {text.length > maxChars * 0.5 && (
+          <span className={`composer-count ${near ? 'composer-count-near' : ''}`} aria-live="polite">
+            {text.length} / {maxChars}
+          </span>
+        )}
+        <button className="btn btn-small" type="submit" disabled={busy || !text.trim()} title="Enter to send, Shift+Enter for a new line">
+          Send
+        </button>
       </div>
-    </>
+    </form>
+  )
+}
+
+/** Excel panels: changed in the Excel sheet, then uploaded again (same file = the same drawing is updated). */
+function ExcelUpdate({ busy, onExcel }: { busy: boolean; onExcel: (f: File) => void }) {
+  const fileRef = useRef<HTMLInputElement>(null)
+  return (
+    <div className="dock-row" style={{ alignItems: 'center' }}>
+      <p className="hint" style={{ flex: 1, margin: 0 }}>From Excel: change the Excel sheet, then upload it again to update this drawing.</p>
+      <button type="button" className="btn btn-quiet btn-small" disabled={busy} onClick={() => fileRef.current?.click()}>
+        Upload updated Excel
+      </button>
+      <input ref={fileRef} type="file" accept={EXCEL_ACCEPT} hidden onChange={(e) => {
+        const f = e.target.files?.[0]
+        e.target.value = ''
+        if (f) onExcel(f)
+      }} />
+    </div>
   )
 }
 
@@ -109,7 +126,7 @@ function MultiControls({ step, busy, onChip }: Pick<Props, 'busy' | 'onChip'> & 
           return (
             <button key={String(c.value)} className={`chip ${on ? 'chip-default' : ''}`} aria-pressed={on}
               disabled={busy} onClick={() => toggle(String(c.value))}>
-              {on ? '☑ ' : '☐ '}{c.label}
+              {c.label}
             </button>
           )
         })}
@@ -182,7 +199,7 @@ function StepControls({ step, busy, canBack, onChip, onText, onSkip, onBack }: P
             )
           })}
           {step.custom && !freeTextOnly && !typing && (
-            <button className="chip" disabled={busy} onClick={() => setTyping(true)}>✏️ Type your own</button>
+            <button className="chip" disabled={busy} onClick={() => setTyping(true)}>Type your own</button>
           )}
         </div>
       )}
@@ -232,25 +249,25 @@ function CheckLine({ checks, applyFixes, onShowChecks }: Pick<Props, 'checks' | 
     if (fixes && applyFixes) {
       return (
         <button className="check-line check-line-warn" onClick={onShowChecks}>
-          ⚠ {checks.warnings.length} warning(s) · {fixes} fix{fixes === 1 ? '' : 'es'} will be applied on Generate — see Checks →
+          {checks.warnings.length} warning(s), {fixes} fix{fixes === 1 ? '' : 'es'} will be applied on Generate. See Checks
         </button>
       )
     }
     return (
       <p className="check-line check-line-ok">
-        ✓ No problems found{checks.warnings.length ? `, ${checks.warnings.length} warning(s)` : ''}.
+        No problems found{checks.warnings.length ? `, ${checks.warnings.length} warning(s)` : ''}.
       </p>
     )
   }
   return (
     <button className="check-line check-line-bad" onClick={onShowChecks}>
-      ⚠ {n} problem{n === 1 ? '' : 's'}
-      {fixes > 0 && applyFixes ? ` · ${fixes} fix${fixes === 1 ? '' : 'es'} will be applied on Generate` : ''} — see Checks →
+      {n} problem{n === 1 ? '' : 's'}
+      {fixes > 0 && applyFixes ? `, ${fixes} fix${fixes === 1 ? '' : 'es'} will be applied on Generate` : ''}. See Checks
     </button>
   )
 }
 
-function Review({ sections, busy, canBack, onEdit, onAddMore, onGenerate, onBack, checks, applyFixes, onShowChecks }: Pick<Props, 'sections' | 'busy' | 'canBack' | 'onEdit' | 'onAddMore' | 'onGenerate' | 'onBack' | 'checks' | 'applyFixes' | 'onShowChecks'>) {
+function Review({ sections, busy, canBack, onGenerate, onBack, checks, applyFixes, onShowChecks, fromExcel, onExcel }: Pick<Props, 'sections' | 'busy' | 'canBack' | 'onGenerate' | 'onBack' | 'checks' | 'applyFixes' | 'onShowChecks' | 'fromExcel' | 'onExcel'>) {
   const fixCount = checks && applyFixes ? checks.suggestion?.fixes.length ?? 0 : 0
   // Errors that no ticked fix will clear: Generate would only fail again
   const blocked = Boolean(checks?.errors.length) && !fixCount
@@ -258,14 +275,12 @@ function Review({ sections, busy, canBack, onEdit, onAddMore, onGenerate, onBack
     <>
       <CheckLine checks={checks} applyFixes={applyFixes} onShowChecks={onShowChecks} />
       <ul className="tree" aria-label="Panel sections">
-        {sections.map((s, i) => (
+        {sections.map((s) => (
           <li key={s.id} className="tree-sec">
             <div className="tree-head">
               <strong>{s.id}</strong>
               <span>{sectionName(s)}</span>
               <span className="tag">{s.busbar_section}</span>
-              <span className="spacer" />
-              <button className="link-btn" onClick={() => onEdit(i)} disabled={busy}>✏️ Edit</button>
             </div>
             <ul className="tree-items">
               {wizardSectionLines(s).map((l, j) => (
@@ -275,11 +290,11 @@ function Review({ sections, busy, canBack, onEdit, onAddMore, onGenerate, onBack
           </li>
         ))}
       </ul>
+      {fromExcel && <ExcelUpdate busy={busy} onExcel={onExcel} />}
       <div className="dock-row">
-        <button className="btn btn-quiet" onClick={onAddMore} disabled={busy}>➕ Add section</button>
         <button className="btn btn-go" onClick={onGenerate} disabled={busy || sections.length === 0 || !checks || blocked} style={{ flex: 1 }}
-          title={blocked ? 'Fix the problems first: use ✏️ Edit, or tick the suggested fixes' : undefined}>
-          {blocked ? '⚠ Fix problems first' : fixCount ? `🚀 Apply ${fixCount} fix${fixCount === 1 ? '' : 'es'} & Generate` : '🚀 Generate SLD'}
+          title={blocked ? (fromExcel ? 'Fix the problems in the Excel sheet and upload it again, or tick the suggested fixes' : 'Tick the suggested fixes, or start again with a corrected prompt') : undefined}>
+          {blocked ? 'Fix problems first' : fixCount ? `Apply ${fixCount} fix${fixCount === 1 ? '' : 'es'} and generate` : 'Generate SLD'}
         </button>
       </div>
       {canBack && (
@@ -298,14 +313,7 @@ export function Dock(props: Props) {
     <div className="dock">
       {composer ? (
         <>
-          {composer === 'edit' && props.onEditSections && (
-            <div className="dock-row">
-              <button className="btn btn-quiet" onClick={props.onEditSections} disabled={props.busy} style={{ flex: 1 }}>
-                ✏️ Edit components (add, remove, change ratings or text)
-              </button>
-            </div>
-          )}
-          <Composer mode={composer} busy={props.busy} maxChars={props.maxChars} onSend={props.onSend} onExcel={props.onExcel} />
+          <Composer mode={composer} busy={props.busy} maxChars={props.maxChars} fromExcel={props.fromExcel} onSend={props.onSend} onExcel={props.onExcel} />
         </>
       ) : step?.id === 'review' ? (
         <Review {...props} />

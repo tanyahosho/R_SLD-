@@ -113,7 +113,9 @@ def _pending_questions(state: dict[str, Any]) -> list[dict[str, Any]]:
     d = state["draft"]
     tmpl = templates()[d["type"]]
     bag = d["group"] if d["type"] in ("OUTGOING", "MOTOR_FEEDER") else d["params"]
-    return [q for q in tmpl["questions"] if q["id"] not in bag and _when_ok(q, bag)]
+    return [q for q in tmpl["questions"] if q["id"] not in bag and _when_ok(q, bag)
+            # a pick-any question with nothing to pick (e.g. no component added yet) is not asked
+            and not (q["input"] == "multi" and not _opts(q.get("options")))]
 
 
 def _when_ok(q: dict[str, Any], bag: dict[str, Any]) -> bool:

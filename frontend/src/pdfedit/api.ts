@@ -72,8 +72,8 @@ export const pdfApi = {
   info: (id: string) => call<PdfInfo>('GET', `/api/pdf/${id}`),
   plan: (id: string, prompt: string, selection: AreaSelection | null, page: number) =>
     call<PdfPlan>('POST', `/api/pdf/${id}/plan`, { prompt, selection, page }),
-  apply: (id: string, planId: string, ids: string[], prompt: string) =>
-    call<PdfInfo>('POST', `/api/pdf/${id}/apply`, { plan_id: planId, ids, prompt }),
+  apply: (id: string, planId: string, ids: string[], prompt: string, moves: Record<string, number[]> = {}) =>
+    call<PdfInfo>('POST', `/api/pdf/${id}/apply`, { plan_id: planId, ids, prompt, moves }),
   undo: (id: string) => call<PdfInfo>('POST', `/api/pdf/${id}/undo`),
   redo: (id: string) => call<PdfInfo>('POST', `/api/pdf/${id}/redo`),
   goto: (id: string, version: number) => call<PdfInfo>('POST', `/api/pdf/${id}/goto`, { version }),

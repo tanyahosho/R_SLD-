@@ -48,8 +48,8 @@ incomer:
     - {item: "Voltmeter", spec: "96x96, 0-500V", qty: 1, unit: "No"}
     - {item: "Voltmeter selector switch", spec: "RY-YB-BR-OFF", qty: 1, unit: "No"}
   lamps: {item: "Indicator lamp", spec: "L1 / L2 / L3", qty: 3, unit: "No"}
-  control_mcb: {item: "Fuse", spec: "2A, meter / lamp supply", qty: 3, unit: "No"}
-  spd: {item: "Lightning surge arrestor", spec: "Class 2, 4P", qty: 1, unit: "No"}
+  control_mcb: {item: "Fuse", spec: "{fuse_a}A, {use} supply", qty: 3, unit: "No"}   # use: meter / lamp / meter and lamp
+  spd: {item: "Lightning surge arrestor", spec: "Class {spd_class}, 4P", qty: 1, unit: "No"}
   spd_backup_mcb: {item: "SPD backup MCB", spec: "32A 4P C-curve", qty: 1, unit: "No"}
 
 metering:
@@ -139,12 +139,12 @@ motor:
 # Devices drawn in the reference consultant style (feeder extras + incomer relays)
 extras:
   ELR:
-    - {item: "Zero phase CT (ZCT)", spec: "Core balance, to suit {rating_a}A feeder", qty: 1, unit: "No"}
+    - {item: "Zero phase CT (ZCT)", spec: "Core balance, to suit {rating_a}A feeder", qty: 1, unit: "No", needs: zct}   # left out while the built-in ZCT is off
     - {item: "Earth leakage relay (ELR)", spec: "Adjustable, with shunt trip contact", qty: 1, unit: "No"}
   METERING:
     - {item: "Current transformer", spec: "{rating_a}/5A, CL0.5 15VA", qty: 3, unit: "No"}
     - {item: "Digital meter (DM)", spec: "3Ph, RS485 to EMS", qty: 1, unit: "No"}
-    - {item: "Fuse", spec: "2A, meter supply", qty: 3, unit: "No"}
+    - {item: "Fuse", spec: "{meter_fuse_a}A, meter supply", qty: 3, unit: "No"}
   PROTECTION:
     - {item: "Protection CT", spec: "{rating_a}/5A, CL 5P10 15VA", qty: 4, unit: "No"}
     - {item: "IDMTL overcurrent relay (O/C)", spec: "3 element", qty: 1, unit: "No"}
@@ -153,10 +153,10 @@ extras:
     - {item: "Time lag device (T/L)", spec: "Adjustable", qty: 1, unit: "No"}
   LAMPS:
     - {item: "Indicator lamp", spec: "L1 / L2 / L3", qty: 3, unit: "No"}
-    - {item: "Fuse", spec: "2A, lamp supply", qty: 3, unit: "No"}
+    - {item: "Fuse", spec: "{lamp_fuse_a}A, lamp supply", qty: 3, unit: "No"}
 
 bus_coupler:
-  interlock: {item: "Mechanical interlock kit", spec: "For incomer / coupler", qty: 1, unit: "Set"}
+  interlock: {item: "Mechanical interlock kit", spec: "For Incoming / coupler", qty: 1, unit: "Set"}
   lamps: {item: "LED indication lamp", spec: "22.5mm, R / Y / B", qty: 3, unit: "No"}
 
 validation:

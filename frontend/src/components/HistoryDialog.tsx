@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
+import { confirmBox } from './ConfirmBox'
 import type { SavedChatSummary } from '../types'
 
 interface Props {
@@ -25,7 +26,7 @@ export function HistoryDialog({ currentId, onOpen, onClose }: Props) {
   }, [])
 
   const remove = async (item: SavedChatSummary) => {
-    if (!window.confirm(`Delete "${item.title}"? This cannot be undone.`)) return
+    if (!(await confirmBox({ title: `Delete "${item.title}"?`, text: 'This cannot be undone.', ok: 'Delete', danger: true }))) return
     try {
       await api.history.remove(item.id)
       setItems((list) => list?.filter((x) => x.id !== item.id) ?? null)
@@ -42,7 +43,7 @@ export function HistoryDialog({ currentId, onOpen, onClose }: Props) {
       <div className="body">
         {error && <p className="history-note history-error">{error}</p>}
         {!error && items === null && <p className="history-note">Loading…</p>}
-        {items?.length === 0 && <p className="history-note">No saved chats yet. Chats are saved as you work.</p>}
+        {items?.length === 0 && <p className="history-note">No saved chats yet. Chats and their Excel files are saved as you work.</p>}
         {items && items.length > 0 && (
           <ul className="history-list">
             {items.map((item) => (
@@ -54,6 +55,7 @@ export function HistoryDialog({ currentId, onOpen, onClose }: Props) {
                     {item.drawing_no ? ` · ${item.drawing_no}` : ''}
                     {item.id === currentId ? ' · open now' : ''}
                   </span>
+                  {item.excel_file && <span className="history-xl" title="Excel BOM saved with this chat">{item.excel_file}</span>}
                 </button>
                 <button className="btn btn-danger history-delete" onClick={() => remove(item)} aria-label={`Delete ${item.title}`}>
                   Delete

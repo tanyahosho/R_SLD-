@@ -66,6 +66,7 @@ class Target:
     rating: str = ""         # "2A" in "2A fuse": written beside the new symbol
     word: str = ""           # the word the user wrote for the symbol ("mccb")
     of: str = ""             # text target that is the label of a symbol ("MCCB" -> mccb)
+    only: list[str] = field(default_factory=list)   # the names written ("DTL", "IDMTL"): only these labels
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -156,6 +157,9 @@ def to_target(raw: str, quoted: bool = False) -> Target | None:
                     continue
                 t = symbol(key)
                 t.word = alias
+                # a symbol with several names (IDMTL / DTL): the ones the user wrote, so only those are found
+                t.only = [a.upper() for a, k in _aliases() if k == key and
+                          re.search(rf"(?<![a-z0-9]){re.escape(a)}s?(?![a-z0-9])", low)]
                 t.rating = rating_of(s)
                 if t.rating:
                     t.label = f"{t.rating} {t.label.lower()}"

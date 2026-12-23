@@ -29,6 +29,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 CONFIG_FILE = Path(__file__).parent / "config" / "components.yaml"
+# Components the user added from the app (Add component): same format, plus placement / bom_items,
+# kept apart so components.yaml (hand-written, with comments) is never rewritten by code.
+USER_FILE = Path(__file__).parent / "config" / "user_components.yaml"
+SYMBOL_DIR = Path(__file__).parent / "config" / "symbols"   # <key>.json: drawn outline of a custom symbol
 LOG_DIR = Path(__file__).parent / "logs"
 UNRECOGNIZED_LOG = LOG_DIR / "unrecognized.jsonl"
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -50,7 +54,8 @@ class Symbol(BaseModel):
     tokens: list[str] = Field(default_factory=list)     # text inside / next to the symbol that finds it
     shape: Literal["circle", "box", "fuse", "lamp", "lamps", "selector", "split", "coil", "zct", "spd", "bump",
                    "acb", "isolator", "meters", "ats", "interlock", "contactor", "tapoff", "photocell", "cartridge",
-                   "dot", "plugin", "motorized"] = "circle"   # how Edit PDF draws it (see pdf_symbols.py)
+                   "dot", "plugin", "motorized", "custom"] = "circle"   # how Edit PDF draws it (pdf_symbols.py);
+    #                                                      custom = outline saved in config/symbols/<key>.json
     name: str | None = None                             # Edit PDF name, if not the component's name
     lid: bool = False                                   # box: meter lid line across the top
     letters: list[str] = Field(default_factory=list)    # split: the two letters; lamps: L1 L2 L3
@@ -58,6 +63,18 @@ class Symbol(BaseModel):
     rating: list[str] = Field(default_factory=list)     # regexes: words of its rating text (63AF/ TPN 0-1500A)
     aliases: list[str] = Field(default_factory=list)    # extra Edit PDF prompt words ("relay"), not for drawings
     prefix: str | None = None                           # written just before it ("D" of a digital ELR); found by it
+
+
+class BomItem(BaseModel):
+    """A BOM line a user component adds wherever it is used ({rating_a} is the feeder rating)."""
+    model_config = ConfigDict(extra="forbid")
+    item: str
+    spec: str = ""
+    qty: int = Field(default=1, ge=1)
+    unit: str = "No"
+
+
+PLACEMENTS = ("breaker", "on_line", "beside_line")
 
 
 class Component(BaseModel):
@@ -71,12 +88,18 @@ class Component(BaseModel):
     skip_in_drawings: list[str] = Field(default_factory=list)
     skip_in_edit_pdf: list[str] = Field(default_factory=list)
     # breakers / switching devices drawn in the breaker slot
-    shape: Literal["acb", "bump", "rcd", "isolator", "fuse_switch"] | None = None
+    shape: Literal["acb", "bump", "rcd", "isolator", "fuse_switch", "custom"] | None = None
     label: str | None = None
     rating_style: Literal["amp", "af_at", "rcd"] = "amp"
     pole_style: Literal["tpn", "4p"] = "tpn"
     bom: list[Literal["handle", "din_rail", "fuse_link"]] = Field(default_factory=list)
     symbol: Symbol | None = None
+    # user components only (config/user_components.yaml)
+    placement: Literal["breaker", "on_line", "beside_line"] | None = None   # where an outgoing feeder draws it
+    bom_items: list[BomItem] = Field(default_factory=list)
+    description: str = ""                               # written by the user; goes into its BOM line
+    rating: str = ""                                    # fixed rating ("63A"), written before its label
+    user: bool = False                                  # set when loaded from user_components.yaml
 
     @field_validator("kind")
     @classmethod
@@ -102,6 +125,11 @@ class RegistryFile(BaseModel):
     components: dict[str, Component]
     feeder_extras: dict[str, FeederExtra]
     drawing_tags: dict[str, list[str]]
+
+
+class UserFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    components: dict[str, Component] = Field(default_factory=dict)
 
 
 # ------------------------------------------------------------------ matching helpers
@@ -146,6 +174,10 @@ class Registry:
             name: _compile([r for k in kinds for c in self.components.values() if c.kind == k
                             for r in self._regexes(c, True)])
             for name, kinds in self._drawing_tags.items()}
+        # user components drawn on / beside a feeder line are feeder extras of their own (name = id)
+        self.user_extras = [c.id for c in self.components.values()
+                            if c.user and c.placement in ("on_line", "beside_line")]
+        self._custom: dict[str, dict[str, Any]] = {}
 
     @staticmethod
     def _regexes(c: Component, drawing: bool) -> list[str]:
@@ -154,6 +186,11 @@ class Registry:
                [p for p in c.patterns if p.upper() not in skip]
 
     # ---- lookups
+    def spans(self, cid: str, text: str) -> list[tuple[int, int]]:
+        """Where this component's words / patterns are in the text: (start, end) of each match."""
+        rx = self._rx.get((cid, False))
+        return [m.span() for m in rx.finditer(text)] if rx else []
+
     def matches(self, cid: str, text: str, drawing: bool = False) -> bool:
         rx = self._rx.get((cid, drawing))
         return bool(rx and rx.search(text))
@@ -170,17 +207,26 @@ class Registry:
         return bool(rx and rx.search(text))
 
     def feeder_extras_in(self, text: str) -> list[str]:
-        """Feeder extras named in an edit prompt, in options.yaml order."""
-        return [n for n, rx in self._extra_rx.items() if rx and rx.search(text)]
+        """Feeder extras named in an edit prompt, in options.yaml order, then user components."""
+        return [n for n, rx in self._extra_rx.items() if rx and rx.search(text)] + \
+               [u for u in self.user_extras if self.matches(u, text)]
 
     def has_feeder_extra(self, text: str, name: str) -> bool:
+        if name in self.user_extras:
+            return self.matches(name, text)
         rx = self._extra_rx.get(name)
         return bool(rx and rx.search(text))
+
+    def user_extras_in(self, text: str, drawing: bool = False) -> list[str]:
+        """User components (feeder extras) named in a text."""
+        return [u for u in self.user_extras if self.matches(u, text, drawing)]
 
     def feeder_extras_for_kinds(self, kinds: set[str]) -> list[str]:
         return [n for n, fx in self._feeder_extras.items() if kinds & set(fx.kinds)]
 
     def drawing_tag(self, text: str, tag: str) -> bool:
+        if tag in self.user_extras:
+            return self.matches(tag, text, True)
         rx = self._tag_rx.get(tag)
         return bool(rx and rx.search(text))
 
@@ -213,20 +259,69 @@ class Registry:
                 return c.symbol
         return None
 
+    def custom_symbol(self, key: str) -> dict[str, Any]:
+        """Outline of a custom symbol: {"paths": [[[x, y], ...], ...], "depth": [...], "aspect": w / h}.
+        Points are centred on 0, the longer side is 1 long, y points up. Empty paths if the file is gone."""
+        if key not in self._custom:
+            try:
+                self._custom[key] = json.loads((SYMBOL_DIR / f"{key}.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                log.warning("custom symbol %s could not be read: %s", key, e)
+                self._custom[key] = {"paths": [], "depth": [], "aspect": 1.0}
+        return self._custom[key]
 
-def _load(path: Path) -> Registry:
+
+def _read_yaml(path: Path) -> Any:
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError as e:
         raise RegistryError(f"{path.name} is missing ({path}).") from e
     except yaml.YAMLError as e:
         raise RegistryError(f"{path.name} is not valid YAML: {e}") from e
+
+
+def _model(model: type[BaseModel], raw: Any, name: str) -> Any:
     try:
-        data = RegistryFile.model_validate(raw)
+        return model.model_validate(raw)
     except ValidationError as e:
         lines = [f"  {'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors()]
-        raise RegistryError(f"{path.name} has mistakes:\n" + "\n".join(lines)) from e
+        raise RegistryError(f"{name} has mistakes:\n" + "\n".join(lines)) from e
+
+
+def user_problems(cid: str, c: Component, builtin: dict[str, Component]) -> list[str]:
+    """Rules only user components have (the shared ones are checked in _load)."""
+    out: list[str] = []
+    if cid in builtin:
+        out.append(f"{cid}: this id is already a built-in component, choose another")
+    if c.placement is None:
+        out.append(f"{cid}: choose where it is drawn (placement: {', '.join(PLACEMENTS)})")
+    if c.placement == "breaker" and (c.category != "breaker" or c.shape != "custom"):
+        out.append(f"{cid}: in place of the breaker means category breaker and shape custom")
+    if c.placement in ("on_line", "beside_line") and (c.category == "breaker" or c.shape):
+        out.append(f"{cid}: a component on / beside the feeder line is not a breaker")
+    if c.kind:
+        out.append(f"{cid}: user components have no kind")
+    if not c.symbol or c.symbol.shape != "custom":
+        out.append(f"{cid}: needs its own symbol (symbol.shape custom)")
+    elif not (SYMBOL_DIR / f"{c.symbol.key}.json").exists():
+        out.append(f"{cid}: symbol file config/symbols/{c.symbol.key}.json is missing")
+    return out
+
+
+def _load(path: Path, user_path: Path | None = None) -> Registry:
+    data: RegistryFile = _model(RegistryFile, _read_yaml(path), path.name)
     problems: list[str] = []
+    if user_path is not None and user_path.exists():
+        raw = _read_yaml(user_path) or {}
+        user: UserFile = _model(UserFile, raw, user_path.name)
+        for cid, c in user.components.items():
+            # its name is always a word people write for it (ZCT finds the ZCT, whatever its label)
+            nm = re.sub(r"\s+", " ", c.name or "").strip().upper()
+            if nm and nm not in {w.upper() for w in c.words}:
+                c.words.append(nm[:60])
+            problems += user_problems(cid, c, data.components)
+            c.user = True
+            data.components.setdefault(cid, c)
     owner: dict[str, str] = {}
     sym_keys: dict[str, str] = {}
     for cid, c in data.components.items():
@@ -237,6 +332,9 @@ def _load(path: Path) -> Registry:
             problems.append(f"{cid}: give at least one word or pattern")
         if c.category == "breaker" and not c.is_breaker:
             problems.append(f"{cid}: a breaker needs a shape (acb, bump, rcd, isolator, fuse_switch)")
+        if not c.user and (c.placement or c.bom_items or c.description or c.rating or c.shape == "custom"):
+            problems.append(f"{cid}: placement / bom_items / custom shape are for user components "
+                            f"(config/user_components.yaml)")
         if c.kind and c.is_breaker:
             problems.append(f"{cid}: a breaker has a shape, not a kind")
         for p in c.patterns:
@@ -276,7 +374,8 @@ def _load(path: Path) -> Registry:
             if k not in KINDS:
                 problems.append(f"drawing_tags.{name}: kind '{k}' is not known")
     if problems:
-        raise RegistryError(f"{path.name} has mistakes:\n" + "\n".join(f"  {p}" for p in problems))
+        names = path.name + (f" / {user_path.name}" if user_path is not None and user_path.exists() else "")
+        raise RegistryError(f"{names} has mistakes:\n" + "\n".join(f"  {p}" for p in problems))
     return Registry(data)
 
 
@@ -290,14 +389,14 @@ def get() -> Registry:
     if _current is None:
         with _load_lock:
             if _current is None:
-                _current = _load(CONFIG_FILE)
+                _current = _load(CONFIG_FILE, USER_FILE)
     return _current
 
 
 def reload() -> Registry:
     """Read components.yaml again. If the file is wrong, RegistryError is raised and the old one stays."""
     global _current
-    new = _load(CONFIG_FILE)
+    new = _load(CONFIG_FILE, USER_FILE)
     with _load_lock:
         _current = new
     return new
@@ -401,7 +500,19 @@ def unrecognized(limit: int = 200) -> list[dict[str, Any]]:
 def summary() -> list[dict[str, Any]]:
     """Components for the API / UI."""
     return [{"id": c.id, "name": c.name, "category": c.category, "kind": c.kind, "words": c.words,
-             "shape": c.shape, "symbol": c.symbol.key if c.symbol else None} for c in get().components.values()]
+             "shape": c.shape, "symbol": c.symbol.key if c.symbol else None, "user": c.user,
+             "placement": c.placement} for c in get().components.values()]
+
+
+def builtin_zct() -> bool:
+    """Is the built-in ZCT in components.yaml (not commented out)? When it is off, the ELR group draws
+    and lists no ZCT of its own, so a ZCT the user adds from the app is the only one the app knows."""
+    return any(c.kind == "zct" and not c.user for c in get().components.values())
+
+
+def user_breakers() -> list[str]:
+    """User components drawn in the breaker slot (feeder types the user added)."""
+    return [c.id for c in get().components.values() if c.user and c.placement == "breaker"]
 
 
 # ------------------------------------------------------------------ CLI

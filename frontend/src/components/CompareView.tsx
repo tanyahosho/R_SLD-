@@ -1,11 +1,14 @@
 import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
+import { ChatResizer, useChatPanel } from './ChatPanel'
 import type { BomRow, CompareItem, CompareRow, CompareTable, PanelRegion } from '../types'
 
 // pdf.js is large: load it only when a panel crop is shown
 const PanelCrop = lazy(() => import('./PanelCrop'))
 import { BomTable } from './Workspace'
+import { BomSheet } from './BomSheet'
 import { ZoomPane } from './ZoomPane'
+import { EmptySheet } from './EmptySheet'
 
 interface Props {
   hidden?: boolean
@@ -17,7 +20,7 @@ interface Props {
 }
 
 interface ChatMsg { id: number; role: 'assistant' | 'user'; text: string; tone?: 'error' | 'ok' }
-type Tab = 'summary' | 'panels' | 'bom' | 'side' | 'detail' | 'json'
+type Tab = 'summary' | 'panels' | 'bom' | 'side' | 'detail'
 type SideMode = 'both' | 'drawing' | 'bom'
 
 /** An uploaded file shown on screen: a picture or a PDF (JSON files have no drawing) */
@@ -27,13 +30,10 @@ interface Doc { url: string; kind: 'image' | 'pdf' }
 interface SldFile { file: string; doc: Doc | null; source: CompareItem['source'] }
 
 const MAX_SLDS = 6
-const ACCEPT = '.json,.jpg,.jpeg,.png,.webp,.pdf,application/json,image/*,application/pdf'
+const ACCEPT = '.json,.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xlsm,.csv,application/json,image/*,application/pdf'
 const INTRO =
-  'Upload 2 or more SLDs to compare them. Each file is one SLD: a PDF with many pages and many panels is still one SLD, ' +
-  'and it is compared with the other files, never with its own panels. ' +
-  'You can upload drawings (PDF, JPG, PNG) or SLD JSON files from this app. ' +
-  'Drawings are read without AI: PDF text first, else free OCR for scans and pictures (about a minute per page). ' +
-  'When they are read, ask me anything about the differences. For example: "Which SLD has more MCCBs?"'
+  'Upload 2 or more SLDs (PDF, JPG, PNG, JSON) or BOMs (XLSX, CSV). ' +
+  'Then ask about the differences, for example: "Which file has more MCCBs?"'
 
 let nextId = 0
 const msg = (m: Omit<ChatMsg, 'id'>): ChatMsg => ({ ...m, id: ++nextId })
@@ -41,15 +41,19 @@ const msg = (m: Omit<ChatMsg, 'id'>): ChatMsg => ({ ...m, id: ++nextId })
 const STATUS: Record<CompareRow['status'], { label: string; cls: string }> = {
   same: { label: 'Same', cls: 'st-same' },
   qty: { label: 'Qty differs', cls: 'st-qty' },
-  only: { label: 'Missing in some', cls: 'st-only' },
+  only: { label: 'Missing', cls: 'st-only' },   // the row's label names the files: "Not in BOM 1"
 }
 
 const SOURCE: Record<CompareItem['source'], { tag: string; read: string; hint: string }> = {
   json: { tag: 'JSON', read: 'SLD file', hint: 'Read from an SLD JSON file.' },
-  pdf: { tag: 'PDF text', read: 'read from the PDF text, no AI', hint: 'Read from the PDF text by rules (no AI). Please check the values.' },
-  ocr: { tag: 'OCR', read: 'read by free OCR, no AI', hint: 'Read from the picture by free OCR (no AI). OCR can misread small or blurry text. Please check the values.' },
+  pdf: { tag: 'PDF text', read: 'read from the PDF text', hint: 'Read from the PDF text. Please check the values.' },
+  ocr: { tag: 'OCR', read: 'read by OCR', hint: 'Read from the picture by OCR. OCR can misread small or blurry text. Please check the values.' },
   ai: { tag: 'AI read', read: 'read by AI, please check', hint: 'Read from the drawing by AI. Please check the values.' },
+  bom: { tag: 'BOM', read: 'BOM sheet', hint: 'A BOM sheet (Excel / CSV), compared as written. It has no drawing.' },
 }
+
+/** "SLD 2" for a drawing, "BOM 2" for a BOM sheet: one number per uploaded file */
+const fileTag = (f: SldFile, i: number) => `${f.source === 'bom' ? 'BOM' : 'SLD'} ${i + 1}`
 
 const fmtQty = (q: number, unit: string) => (q === 0 ? '–' : unit && unit !== 'No' ? `${q} ${unit}` : String(q))
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
@@ -70,7 +74,11 @@ function splitName(name: string): [string, string] {
 }
 
 /** Panel names written differently across drawings ("MSB-1", "M.S.B 1") still line up */
-const panelKey = (name: string) => splitName(name)[1].toUpperCase().replace(/[^A-Z0-9]+/g, '')
+/** The panel a name stands for: "file.pdf · MSB 4" -> "MSB 4"; a BOM file "EMSB_4-1_BOM.xlsx" -> "EMSB 4-1" */
+const panelName = (name: string) =>
+  splitName(name)[1].replace(/\.(xlsx|xlsm|csv|pdf|json|png|jpe?g|webp)$/i, '').replace(/[\s_-]*(BOM|BOQ)$/i, '')
+    .replace(/_/g, ' ').trim() || splitName(name)[1]
+const panelKey = (name: string) => panelName(name).toUpperCase().replace(/[^A-Z0-9]+/g, '')
 
 const panelsOf = (items: CompareItem[], sld: number) => items.filter((it) => it.sld_index === sld)
 
@@ -87,9 +95,9 @@ function sldBom(panels: CompareItem[]): BomRow[] {
 function SldHead({ i, f, panels }: { i: number; f: SldFile; panels: number }) {
   return (
     <>
-      SLD {i + 1}
+      {fileTag(f, i)}
       <span className="cmp-th-name" title={f.file}>{f.file}</span>
-      <span className="cmp-th-name">{plural(panels, 'panel')}</span>
+      <span className="cmp-th-name">{f.source === 'bom' ? 'BOM sheet' : plural(panels, 'panel')}</span>
     </>
   )
 }
@@ -97,24 +105,37 @@ function SldHead({ i, f, panels }: { i: number; f: SldFile; panels: number }) {
 /* ---------------------------------------------------------- tabs */
 
 function SummaryTable({ items, slds }: { items: CompareItem[]; slds: SldFile[] }) {
-  type K = 'sections' | 'feeders' | 'motors' | 'main_devices' | 'bom_lines'
+  type K = 'sections' | 'feeders' | 'motors' | 'bom_lines'
   const sum = (ps: CompareItem[], k: K) => String(ps.reduce((n, p) => n + p.summary[k], 0))
   const uniq = (xs: string[]) => [...new Set(xs.filter(Boolean))].join(', ') || '–'
-  const fields: { label: string; get: (ps: CompareItem[]) => string }[] = [
-    { label: 'Project', get: (ps) => uniq(ps.map((p) => p.sld.project.name)) },
-    { label: 'Drawing no', get: (ps) => uniq(ps.map((p) => p.sld.project.drawing_no)) },
-    { label: 'Panels', get: (ps) => String(ps.length) },
-    { label: 'Supply', get: (ps) => uniq(ps.map((p) => p.summary.supply)) },
-    { label: 'Incomers', get: (ps) => String(ps.reduce((n, p) => n + p.summary.incomers.length, 0)) },
-    { label: 'Sections', get: (ps) => sum(ps, 'sections') },
-    { label: 'Outgoing feeders', get: (ps) => sum(ps, 'feeders') },
-    { label: 'Motor feeders', get: (ps) => sum(ps, 'motors') },
-    { label: 'Main devices', get: (ps) => sum(ps, 'main_devices') },
+  const onlyBom = slds.every((f) => f.source === 'bom')
+  const qtyOf = (ps: CompareItem[], cat?: string) =>
+    String(ps.reduce((n, p) => n + p.bom.reduce((m, r) => m + (cat === undefined || r.category === cat ? r.qty : 0), 0), 0))
+  const cats = [...new Set(items.flatMap((p) => p.bom.map((r) => r.category)))]
+  // sld: a detail of the drawing, shown as "–" for a BOM sheet and left out when every file is a BOM
+  const all: { label: string; sld?: boolean; get: (ps: CompareItem[]) => string }[] = [
+    { label: 'Sheet read', get: (ps) => (ps[0]?.source === 'bom' ? uniq(ps.map((p) => p.bom[0]?.section_name ?? '')) : '–') },
+    { label: 'Project', sld: true, get: (ps) => uniq(ps.map((p) => p.sld?.project.name ?? '')) },
+    { label: 'Drawing no', sld: true, get: (ps) => uniq(ps.map((p) => p.sld?.project.drawing_no ?? '')) },
+    { label: 'Panels', sld: true, get: (ps) => String(ps.length) },
+    { label: 'Supply', sld: true, get: (ps) => uniq(ps.map((p) => p.summary.supply)) },
+    { label: 'Incoming', sld: true, get: (ps) => String(ps.reduce((n, p) => n + p.summary.incomers.length, 0)) },
+    { label: 'Sections', sld: true, get: (ps) => sum(ps, 'sections') },
+    { label: 'Outgoing feeders', sld: true, get: (ps) => sum(ps, 'feeders') },
+    { label: 'Motor feeders', sld: true, get: (ps) => sum(ps, 'motors') },
     { label: 'BOM line items', get: (ps) => sum(ps, 'bom_lines') },
+    { label: 'Total quantity', get: (ps) => qtyOf(ps) },
+    ...cats.map((c) => ({ label: `${c} (qty)`, get: (ps: CompareItem[]) => qtyOf(ps, c) })),
   ]
+  const fields = all.filter((f) => !(onlyBom && f.sld) && !(f.label === 'Sheet read' && !slds.some((x) => x.source === 'bom')))
   return (
-    <div className="bom-scroll">
-      <p className="hint cmp-lead">Totals for each whole SLD: all pages and all panels added together.</p>
+    <div className="cmp-fill">
+      <p className="hint cmp-lead">
+        {onlyBom
+          ? 'Totals for each BOM sheet, by category. The rows are in BOM view; what differs is in BOM compare.'
+          : 'Totals for each whole SLD: all pages and all panels added together.'}
+      </p>
+      <div className="cmp-scroll">
       <table className="bom-table cmp-table">
         <thead>
           <tr>
@@ -124,7 +145,7 @@ function SummaryTable({ items, slds }: { items: CompareItem[]; slds: SldFile[] }
         </thead>
         <tbody>
           {fields.map((f) => {
-            const vals = slds.map((_, i) => f.get(panelsOf(items, i)))
+            const vals = slds.map((s, i) => (f.sld && s.source === 'bom' ? '–' : f.get(panelsOf(items, i))))
             const differs = new Set(vals).size > 1
             return (
               <tr key={f.label} className={differs ? 'cmp-diff' : undefined}>
@@ -135,7 +156,8 @@ function SummaryTable({ items, slds }: { items: CompareItem[]; slds: SldFile[] }
           })}
         </tbody>
       </table>
-      <p className="hint cmp-legend"><span className="cmp-swatch" aria-hidden /> Highlighted rows are different between the SLDs.</p>
+      </div>
+      <p className="hint cmp-legend"><span className="cmp-swatch" aria-hidden /> Highlighted rows are different between the files.</p>
     </div>
   )
 }
@@ -148,21 +170,26 @@ function PanelMatrix({ items, slds, onOpen }: {
     const map = new Map<string, { name: string; cells: (CompareItem | null)[] }>()
     items.forEach((it) => {
       const key = panelKey(it.name)
-      const row = map.get(key) ?? { name: splitName(it.name)[1], cells: slds.map(() => null) }
+      const row = map.get(key) ?? { name: panelName(it.name), cells: slds.map(() => null) }
       if (!row.cells[it.sld_index]) row.cells[it.sld_index] = it
       map.set(key, row)
     })
     return [...map.values()]
   }, [items, slds])
   const inAll = rows.filter((r) => r.cells.every(Boolean)).length
+  const anyBom = slds.some((f) => f.source === 'bom')
   return (
-    <div className="bom-scroll">
+    <div className="cmp-fill">
       <p className="bom-summary">
         <span><b>{rows.length}</b> panel names</span>
-        <span><b>{inAll}</b> in every SLD</span>
-        <span className="st-only-text"><b>{rows.length - inAll}</b> missing from some</span>
+        <span><b>{inAll}</b> in every file</span>
+        <span className="st-only-text"><b>{rows.length - inAll}</b> not in every file</span>
       </p>
-      <p className="hint cmp-lead">Panels are matched by name across the SLDs. Select a panel to open it in SLD view.</p>
+      <p className="hint cmp-lead">
+        Panels are matched by name across the files{anyBom ? ' (a BOM file by its file name, e.g. "EMSB_4-1_BOM.xlsx" is panel EMSB 4-1)' : ''}.
+        Select a panel to open it.
+      </p>
+      <div className="cmp-scroll">
       <table className="bom-table cmp-table cmp-matrix">
         <thead>
           <tr>
@@ -172,19 +199,25 @@ function PanelMatrix({ items, slds, onOpen }: {
         </thead>
         <tbody>
           {rows.map((r) => {
-            const sizes = r.cells.map((c) => (c ? `${c.summary.feeders}/${c.summary.main_devices}` : null))
+            const sizes = r.cells.map((c) => (c ? (c.source === 'bom' ? `b${c.summary.bom_lines}/${c.summary.main_devices}`
+              : `${c.summary.feeders}/${c.summary.main_devices}`) : null))
             const differs = new Set(sizes).size > 1
             return (
               <tr key={r.name} className={differs ? 'cmp-diff' : undefined}>
                 <th scope="row">{r.name}</th>
                 {r.cells.map((c, i) => {
-                  if (!c) return <td key={i} className="cmp-cell-miss">Not in this SLD</td>
+                  if (!c) return <td key={i} className="cmp-cell-miss">Not in this file</td>
                   const nth = panelsOf(items, i).indexOf(c)
                   return (
                     <td key={i}>
-                      <button className="cmp-cell" onClick={() => onOpen(i, nth)} aria-label={`Open ${r.name} in SLD ${i + 1}`}>
-                        <b>{plural(c.summary.feeders, 'feeder')}</b>
-                        <span>{plural(c.summary.main_devices, 'device')}, {c.summary.incomers[0] ?? 'no incomer'}</span>
+                      <button className="cmp-cell" onClick={() => onOpen(i, nth)} aria-label={`Open ${r.name} in ${fileTag(slds[i], i)}`}>
+                        {c.source === 'bom' ? <>
+                          <b>{plural(c.summary.bom_lines, 'line item')}</b>
+                          <span>{plural(c.summary.main_devices, 'main device')}</span>
+                        </> : <>
+                          <b>{plural(c.summary.feeders, 'feeder')}</b>
+                          <span>{plural(c.summary.main_devices, 'device')}, {c.summary.incomers[0] ?? 'no Incoming'}</span>
+                        </>}
                       </button>
                     </td>
                   )
@@ -194,8 +227,18 @@ function PanelMatrix({ items, slds, onOpen }: {
           })}
         </tbody>
       </table>
+      </div>
     </div>
   )
+}
+
+/** "Same", "Qty differs", or which files lack the item: "Not in BOM 1" (and "Only in SLD 2" when just one has it) */
+function statusText(r: CompareRow, slds: SldFile[]): string {
+  if (r.status !== 'only') return STATUS[r.status].label
+  const tags = (want: boolean) => r.qty.flatMap((q, i) => ((q > 0) === want ? [fileTag(slds[i], i)] : []))
+  const has = tags(true)
+  const lacks = tags(false)
+  return has.length === 1 && slds.length > 2 ? `Only in ${has[0]}` : `Not in ${lacks.join(', ')}`
 }
 
 function BomCompare({ slds, table }: { slds: SldFile[]; table: CompareTable }) {
@@ -215,13 +258,16 @@ function BomCompare({ slds, table }: { slds: SldFile[]; table: CompareTable }) {
   const cols = slds.length + 4
   const s = table.stats
   return (
-    <>
-      <p className="hint cmp-lead">Whole-SLD BOM: each column adds up every panel on every page of that SLD.</p>
+    <div className="cmp-fill">
+      <p className="hint cmp-lead">
+        {slds.some((f) => f.source !== 'bom') && 'Each SLD column adds up every panel on every page of that SLD; a BOM column is the uploaded sheet as written. '}
+        Items are matched by their words, so "MCCB 630A TPN" and "630A TPN MCCB" are one row.
+      </p>
       <p className="bom-summary">
         <span><b>{s.total}</b> components</span>
         <span><b>{s.same}</b> same</span>
         <span className="st-qty-text"><b>{s.qty}</b> qty differs</span>
-        <span className="st-only-text"><b>{s.only}</b> missing in some</span>
+        <span className="st-only-text"><b>{s.only}</b> not in every file</span>
       </p>
       <div className="cmp-tools">
         <label className="checks-toggle">
@@ -234,14 +280,14 @@ function BomCompare({ slds, table }: { slds: SldFile[]; table: CompareTable }) {
       {rows.length === 0 ? (
         <p className="hint">{onlyDiff && !query ? 'No differences: the BOMs are the same.' : 'No components match.'}</p>
       ) : (
-        <div className="bom-scroll">
+        <div className="cmp-scroll cmp-bom-list">
           <table className="bom-table cmp-table">
             <thead>
               <tr>
                 <th scope="col">Item</th>
                 <th scope="col">Specification</th>
                 {slds.map((f, i) => (
-                  <th scope="col" key={i} style={{ textAlign: 'right' }} title={f.file}>SLD {i + 1}</th>
+                  <th scope="col" key={i} style={{ textAlign: 'right' }} title={f.file}>{fileTag(f, i)}</th>
                 ))}
                 <th scope="col">Diff</th>
                 <th scope="col">Status</th>
@@ -262,7 +308,7 @@ function BomCompare({ slds, table }: { slds: SldFile[]; table: CompareTable }) {
                           <td key={i} className={`num ${r.status !== 'same' && q !== max ? 'cmp-low' : ''}`}>{fmtQty(q, r.unit)}</td>
                         ))}
                         <td className="num">{max - min ? `±${max - min}` : '–'}</td>
-                        <td><span className={`cat ${STATUS[r.status].cls}`}>{STATUS[r.status].label}</span></td>
+                        <td><span className={`cat ${STATUS[r.status].cls}`}>{statusText(r, slds)}</span></td>
                       </tr>
                     )
                   })}
@@ -272,17 +318,19 @@ function BomCompare({ slds, table }: { slds: SldFile[]; table: CompareTable }) {
           </table>
         </div>
       )}
-    </>
+    </div>
   )
 }
 
 /** Shows an uploaded drawing: pictures inline, PDFs in the browser's PDF viewer. */
-function DocView({ doc, name, tall, region }: { doc: Doc | null; name: string; tall?: boolean; region?: PanelRegion | null }) {
+function DocView({ doc, name, tall, region, bom }: {
+  doc: Doc | null; name: string; tall?: boolean; region?: PanelRegion | null; bom?: boolean
+}) {
   if (!doc) {
     return (
       <div className={`cmp-doc ${tall ? 'cmp-doc-tall' : ''}`}>
         <div className="cmp-doc-bar"><span className="hint">No drawing</span></div>
-        <div className="cmp-frame"><p className="hint cmp-frame-msg">This SLD came from a JSON file, so there is no drawing to show.</p></div>
+        <div className="cmp-frame"><p className="hint cmp-frame-msg">{bom ? 'This is a BOM sheet, so there is no drawing to show.' : 'This SLD came from a JSON file, so there is no drawing to show.'}</p></div>
       </div>
     )
   }
@@ -328,10 +376,15 @@ function ImageZoom({ url, name, tall }: { url: string; name: string; tall?: bool
 }
 
 /** One column per SLD. Inside each column the panels of that SLD are sheets you flip through. */
-function SideBySide({ items, slds, pick, setPick }: {
+function SideBySide({ items, slds, pick, setPick, busy, onSaveBom }: {
   items: CompareItem[]; slds: SldFile[]; pick: number[]; setPick: (sld: number, panel: number) => void
+  busy: boolean
+  /** An uploaded BOM sheet was edited here: its new rows */
+  onSaveBom: (sld: number, rows: BomRow[]) => Promise<boolean>
 }) {
   const [mode, setMode] = useState<SideMode>('both')
+  /** the BOM sheet being edited (its file number), one at a time */
+  const [editing, setEditing] = useState<number | null>(null)
   const [full, setFull] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
 
@@ -362,27 +415,34 @@ function SideBySide({ items, slds, pick, setPick }: {
     { id: 'bom', label: 'BOM only' },
   ]
   return (
-    <div className={`cmp-side ${full ? 'cmp-side-full' : ''}`} ref={boxRef}>
+    <div className={`cmp-side cmp-fill ${full ? 'cmp-side-full' : ''}`} ref={boxRef}>
       <div className="cmp-side-bar">
-        <div className="seg-light" role="group" aria-label="What to show">
+        {slds.some((f) => f.source !== 'bom') && <div className="seg-light" role="group" aria-label="What to show">
           {modes.map((m) => (
             <button key={m.id} aria-pressed={mode === m.id} onClick={() => setMode(m.id)}>{m.label}</button>
           ))}
-        </div>
-        <span className="hint">{slds.length} SLDs side by side</span>
+        </div>}
+        <span className="hint">{slds.length} files side by side</span>
         <button className="btn btn-quiet cmp-full-btn" onClick={toggleFull}>{full ? 'Exit full screen' : 'Full screen'}</button>
       </div>
-      <div className="cmp-cols" style={{ gridTemplateColumns: `repeat(${slds.length}, minmax(360px, 1fr))` }}>
+      <div className="cmp-cols cmp-scroll" style={{ gridTemplateColumns: `repeat(${slds.length}, minmax(360px, 1fr))` }}>
         {slds.map((f, i) => {
           const ps = panelsOf(items, i)
           const at = pick[i] ?? -1
           const cur = ps.length === 1 ? ps[0] : at >= 0 ? ps[Math.min(at, ps.length - 1)] : null
           return (
-            <section key={`${i}-${f.file}`} className="cmp-col" aria-label={`SLD ${i + 1}: ${f.file}`}>
+            <section key={`${i}-${f.file}`} className="cmp-col" aria-label={`${fileTag(f, i)}: ${f.file}`}>
               <header className="cmp-plate">
-                <span className="cmp-plate-no">SLD {i + 1}</span>
+                <span className="cmp-plate-no">{fileTag(f, i)}</span>
                 <h3 className="cmp-plate-name" title={f.file}>{f.file}</h3>
-                <span className="cmp-plate-file">{plural(ps.length, 'panel')}, {SOURCE[f.source].read}</span>
+                <span className="cmp-plate-file">{f.source === 'bom'
+                  ? [editing === i ? 'Editing the BOM' : SOURCE.bom.read, ps[0]?.bom[0]?.section_name && `sheet ${ps[0].bom[0].section_name}`,
+                    ps[0] && plural(ps[0].bom.length, 'row')].filter(Boolean).join(' · ')
+                  : `${plural(ps.length, 'panel')}, ${SOURCE[f.source].read}`}</span>
+                {f.source === 'bom' && ps[0] && editing !== i && (
+                  <button className="btn btn-quiet btn-small cmp-plate-act" disabled={busy || editing !== null} onClick={() => setEditing(i)}
+                    title={editing === null ? 'Edit these rows' : 'Save or cancel the other BOM first'}>Edit</button>
+                )}
               </header>
               {ps.length > 1 && (
                 <nav className="cmp-sheets" aria-label={`Panels in SLD ${i + 1}`}>
@@ -400,11 +460,16 @@ function SideBySide({ items, slds, pick, setPick }: {
                   <button className="link-btn" onClick={() => matchAll(i, cur.name)}>Open this panel in every SLD</button>
                 </div>
               )}
-              {mode !== 'bom' && (
+              {mode !== 'bom' && f.source !== 'bom' && (
                 <DocView doc={f.doc} name={cur?.name ?? f.file} tall={mode === 'drawing'} region={cur?.region ?? null} />
               )}
-              {mode !== 'drawing' && (
-                <div className="cmp-col-bom"><BomTable rows={cur ? cur.bom : sldBom(ps)} compact /></div>
+              {f.source === 'bom' && ps[0] ? (
+                // a BOM sheet looks like a spreadsheet, read or edited alike
+                <BomSheet name={f.file} rows={ps[0].bom} busy={busy} editing={editing === i}
+                  onCancel={() => setEditing(null)}
+                  onSave={async (rows) => { const ok = await onSaveBom(i, rows); if (ok) setEditing(null); return ok }} />
+              ) : mode !== 'drawing' && (
+                <div className="cmp-col-bom"><BomTable rows={cur ? cur.bom : sldBom(ps)} compact counts={f.source !== 'bom'} /></div>
               )}
             </section>
           )
@@ -416,7 +481,7 @@ function SideBySide({ items, slds, pick, setPick }: {
 
 /* ---------------------------------------------------------- view */
 
-/** Compare mode: upload several whole SLDs, compare them SLD against SLD and chat about the differences. */
+/** Compare mode: upload several whole SLDs and / or BOM sheets, compare them file against file and chat about the differences. */
 export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
   /** Every panel of every SLD; `sld_index` says which SLD it belongs to */
   const [items, setItems] = useState<CompareItem[]>([])
@@ -472,11 +537,11 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
     if (!files.length) return
     const room = MAX_SLDS - sldsRef.current.length - queue.current.length - (running.current ? 1 : 0)
     if (room <= 0) {
-      push({ role: 'assistant', tone: 'error', text: `You can compare up to ${MAX_SLDS} SLDs. Remove one first.` })
+      push({ role: 'assistant', tone: 'error', text: `You can compare up to ${MAX_SLDS} files. Remove one first.` })
       return
     }
     if (files.length > room) {
-      push({ role: 'assistant', tone: 'error', text: `Only the first ${room} file(s) were taken (limit ${MAX_SLDS} SLDs).` })
+      push({ role: 'assistant', tone: 'error', text: `Only the first ${room} file(s) were taken (limit ${MAX_SLDS} files).` })
       files = files.slice(0, room)
     }
     queue.current.push(...files)
@@ -503,7 +568,7 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
       const ctl = new AbortController()
       abortRef.current = ctl
       try {
-        // One file = one SLD, however many pages or panels it holds
+        // One file = one SLD, however many pages or panels it holds; a BOM sheet is one file too
         const got = (await api.compare.read(f.name, f.type, await toBase64(f), ctl.signal)).items
         if (!got.length) throw new Error(`${f.name}: no panels were found.`)
         const idx = sets.length
@@ -512,7 +577,9 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
         const doc: Doc | null = isPdf || isImg ? { url: URL.createObjectURL(f), kind: isPdf ? 'pdf' : 'image' } : null
         sets = [...sets, { file: f.name, doc, source: got[0].source }]
         list = [...list, ...got.map((it) => ({ ...it, sld_index: idx }))]
-        read.push(`SLD ${idx + 1}: ${f.name}, ${plural(got.length, 'panel')} (${SOURCE[got[0].source].read})`)
+        read.push(got[0].source === 'bom'
+          ? `BOM ${idx + 1}: ${f.name}, ${plural(got[0].bom.length, 'row')}`   // its note says the sheet
+          : `SLD ${idx + 1}: ${f.name}, ${plural(got.length, 'panel')} (${SOURCE[got[0].source].read})`)
         got.forEach((it) => {
           if (got.length > 1) read.push(`  · ${splitName(it.name)[1]}`)
           it.notes.forEach((n) => read.push(`    ${n}`))
@@ -538,8 +605,10 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
         role: 'assistant',
         tone: sets.length >= 2 ? 'ok' : undefined,
         text: sets.length >= 2
-          ? `Comparing ${sets.length} SLDs, each as a whole drawing. The Panels tab lines up same-named panels across the SLDs.`
-          : 'Read 1 SLD. Upload at least one more SLD to compare against it.',
+          ? sets.every((x) => x.source === 'bom')
+            ? `Comparing ${sets.length} BOMs. See BOM compare.`
+            : `Comparing ${sets.length} files. An SLD counts as a whole drawing; a BOM sheet is compared as written. See BOM compare.`
+          : 'Read 1 file. Upload at least one more SLD or BOM to compare against it.',
       })
       push({ role: 'assistant', text: read.join('\n') })
       setTab(sets.length >= 2 ? 'summary' : 'side')
@@ -563,7 +632,7 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
     setPickState(sets.map(() => -1))
     setDetail([0, 0])
     setOpen(null)
-    push({ role: 'assistant', text: `Removed ${slds[s].file}. The SLDs are renumbered.` })
+    push({ role: 'assistant', text: `Removed ${slds[s].file}. The files are renumbered.` })
     setBusy(true)
     try {
       await recompare(list, sets.length)
@@ -590,7 +659,7 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
     const t = text.trim()
     if (!t || working) return
     if (slds.length < 2) {
-      push({ role: 'user', text: t }, { role: 'assistant', tone: 'error', text: 'Upload at least 2 SLDs first, then ask.' })
+      push({ role: 'user', text: t }, { role: 'assistant', tone: 'error', text: 'Upload at least 2 files (SLD or BOM) first, then ask.' })
       setText('')
       return
     }
@@ -608,31 +677,62 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
     }
   }
 
+  /** An uploaded BOM sheet edited in BOM view: keep its new rows and compare again. False: not saved. */
+  const saveBom = async (sld: number, rows: BomRow[]): Promise<boolean> => {
+    if (working) return false
+    const main = rows.filter((r) => r.category === 'Main Device').reduce((n, r) => n + r.qty, 0)
+    const list = items.map((it) => (it.sld_index === sld && it.source === 'bom'
+      ? { ...it, bom: rows, summary: { ...it.summary, bom_lines: rows.length, main_devices: main } }
+      : it))
+    setBusy(true)
+    try {
+      await recompare(list, slds.length)
+      setItems(list)
+      push({ role: 'assistant', tone: 'ok', text: `${fileTag(slds[sld], sld)} saved with ${plural(rows.length, 'row')}. The comparison is updated.` })
+      return true
+    } catch (e) {
+      push({ role: 'assistant', tone: 'error', text: (e as Error).message })
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const openPanel = (sld: number, panel: number) => {
     setPick(sld, panel)
     setTab('side')
   }
 
-  const [chatOpen, setChatOpen] = useState(true)
+  // the same chat column as Generate: open / closed and its width are shared and remembered
+  const chatPanel = useChatPanel()
+  const chatOpen = chatPanel.open
+  const setChatOpen = chatPanel.setOpen
   const ready = slds.length >= 2 && table !== null
   const diffs = table ? table.stats.qty + table.stats.only : 0
+  // only BOM sheets: each tab shows something different. Summary = totals, Panels = which panel is in which
+  // file, BOM compare = differences, BOM view = the sheets side by side (and Edit). Panel details would
+  // repeat BOM view, so it is left out.
+  const nSld = slds.filter((f) => f.source !== 'bom').length
+  const onlyBom = slds.length > 0 && nSld === 0
   const tabs: { id: Tab; label: string; off?: boolean }[] = [
     { id: 'summary', label: 'Summary', off: !slds.length },
     { id: 'panels', label: 'Panels', off: slds.length < 2 },
-    { id: 'bom', label: diffs ? `BOM compare · ${diffs}` : 'BOM compare', off: !ready },
-    { id: 'side', label: 'SLD view', off: !slds.length },
-    { id: 'detail', label: 'Panel details', off: !slds.length },
-    { id: 'json', label: 'JSON', off: !slds.length },
+    { id: 'bom', label: diffs ? `BOM compare (${diffs})` : 'BOM compare', off: !ready },
+    { id: 'side', label: onlyBom ? 'BOM view' : 'SLD view', off: !slds.length },
+    { id: 'detail', label: 'Panel details', off: !slds.length || onlyBom },
   ]
+  // the open tab was left out (e.g. the last SLD was removed): show the first one that is there
+  const view: Tab = tabs.find((t) => t.id === tab)?.off ? tabs.find((t) => !t.off)?.id ?? tab : tab
   const dSld = Math.min(detail[0], Math.max(slds.length - 1, 0))
   const dPanels = panelsOf(items, dSld)
   const shown = dPanels[Math.min(detail[1], dPanels.length - 1)]
 
   return (
-    <main className={`main ${chatOpen ? '' : 'main-chat-closed'}`} hidden={hidden}>
+    <main className={`main main-resizable ${chatOpen ? '' : 'main-chat-closed'}`} style={chatPanel.style} hidden={hidden}>
       {!chatOpen && (
-        <button className="chat-toggle chat-toggle-open" onClick={() => setChatOpen(true)} aria-label="Show chat" title="Show chat">
-          ›
+        <button className="chat-rail" onClick={() => setChatOpen(true)} aria-label="Show chat" title="Show chat">
+          <svg viewBox="0 0 20 20" aria-hidden><path d="M7.5 4.5 13 10l-5.5 5.5" /></svg>
+          <span>Chat</span>
         </button>
       )}
       <section className="chat" aria-label="Compare chat" hidden={!chatOpen}>
@@ -682,9 +782,9 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
             <button className="btn" onClick={() => fileRef.current?.click()}
               disabled={slds.length + queued.length + (reading ? 1 : 0) >= MAX_SLDS}
               title={reading ? 'More files wait in line and are read next' : undefined}>
-              Upload SLDs
+              Upload SLD or BOM
             </button>
-            <span className="hint">or drop files here. One file is one SLD, all its pages included. Up to {MAX_SLDS}.</span>
+            <span className="hint">or drop files here, up to {MAX_SLDS}</span>
           </div>
           {slds.length > 0 && (
             <ul className="cmp-sets">
@@ -694,22 +794,26 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
                 return (
                   <li key={`${i}-${f.file}`} className="cmp-set">
                     <div className="cmp-set-head">
-                      <b className="cmp-set-no">SLD {i + 1}</b>
+                      <b className="cmp-set-no">{fileTag(f, i)}</b>
                       <span className="cmp-file-name" title={f.file}>{f.file}</span>
                       {f.source !== 'json' && <span className="cat" title={SOURCE[f.source].hint}>{SOURCE[f.source].tag}</span>}
                       <button className="link-btn" onClick={() => remove(i)} disabled={working} aria-label={`Remove ${f.file}`}>Remove</button>
                     </div>
-                    <button className="cmp-set-toggle" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : i)}>
-                      {plural(ps.length, 'panel')} in this SLD
-                    </button>
-                    {expanded && (
+                    {f.source === 'bom' ? (
+                      <button className="cmp-set-toggle" onClick={() => openPanel(i, 0)}>{plural(ps[0]?.bom.length ?? 0, 'row')} in this BOM</button>
+                    ) : (
+                      <button className="cmp-set-toggle" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : i)}>
+                        {plural(ps.length, 'panel')} in this SLD
+                      </button>
+                    )}
+                    {expanded && f.source !== 'bom' && (
                       <ul className="cmp-set-panels">
                         {ps.map((p, j) => (
                           <li key={j}>
                             <button className="link-btn" onClick={() => openPanel(i, j)} title={`Open ${p.name} in SLD view`}>
                               {splitName(p.name)[1]}
                             </button>
-                            {onEdit && (
+                            {onEdit && p.sld && (
                               <button className="link-btn" onClick={() => onEdit(p)} disabled={working} aria-label={`Edit ${p.name}`}>Edit</button>
                             )}
                           </li>
@@ -720,19 +824,19 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
                 )
               })}
               <li className="cmp-files-foot">
-                <button className="btn btn-quiet" onClick={() => setTab('side')}>View SLDs side by side</button>
+                <button className="btn btn-quiet" onClick={() => setTab('side')}>View files side by side</button>
                 <button className="link-btn" onClick={clearAll} disabled={working}>Clear all</button>
               </li>
             </ul>
           )}
-          <form className="dock-row" onSubmit={(e) => { e.preventDefault(); send() }}>
+          <form className="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
             <label className="sr-only" htmlFor="cmp-composer">Message</label>
             <textarea
               id="cmp-composer"
               className="input composer-box"
               rows={2}
               maxLength={maxChars}
-              placeholder={slds.length >= 2 ? 'Ask about the differences, e.g. "Which SLD has more MCCBs?"' : 'Upload 2 or more SLDs first'}
+              placeholder={slds.length >= 2 ? 'Ask about the differences, e.g. "Which file has more MCCBs?"' : 'Upload 2 or more SLDs or BOMs first'}
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
@@ -742,45 +846,51 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
                 }
               }}
             />
-            <button className="btn" type="submit" disabled={working || !text.trim()}>Send</button>
+            <div className="composer-bar">
+              <span className="spacer" />
+              <button className="btn btn-small" type="submit" disabled={working || !text.trim()}
+                title="Enter to send, Shift+Enter for a new line">Send</button>
+            </div>
           </form>
         </div>
+        <ChatResizer width={chatPanel.width} onWidth={chatPanel.setWidth} onClose={() => setChatOpen(false)} />
       </section>
 
       <section className="workspace" aria-label="Comparison">
-        <div className="tabs" role="tablist">
-          {tabs.map((t) => (
-            <button key={t.id} role="tab" className="tab" aria-selected={tab === t.id} disabled={t.off} onClick={() => setTab(t.id)}>
+        <div className="tabs" role="tablist" hidden={!slds.length}>
+          {tabs.filter((t) => !t.off).map((t) => (
+            <button key={t.id} role="tab" className="tab" aria-selected={view === t.id} onClick={() => setTab(t.id)}>
               {t.label}
             </button>
           ))}
         </div>
-        <div className="pane" role="tabpanel">
+        {/* every tab but Panel details keeps its heading in view: only its rows scroll */}
+        <div className={`pane ${view !== 'detail' ? 'cmp-pane-fill' : ''}`} role="tabpanel">
           {!slds.length && (
-            <div className="empty">
-              <p>No SLDs yet. Upload 2 or more drawings on the left. Each file is compared as one whole SLD, with all its pages and panels.</p>
-            </div>
+            <EmptySheet title="Nothing to compare yet">
+              Upload 2 or more SLDs or BOMs on the left. The summary, BOM differences and side-by-side view appear here.
+            </EmptySheet>
           )}
-          {slds.some((f) => f.source !== 'json') && tab !== 'json' && (
+          {slds.some((f) => f.source !== 'json' && f.source !== 'bom') && (
             <div className="notice" role="status">
-              SLDs marked "PDF text", "OCR" or "AI read" were read from a drawing, not from an SLD file. Check their values in Panel details before relying on the comparison.
+              Some SLDs were read from a drawing, not an SLD file. Check their values in Panel details before relying on the comparison.
             </div>
           )}
-          {tab === 'summary' && slds.length > 0 && <SummaryTable items={items} slds={slds} />}
-          {tab === 'panels' && slds.length > 1 && <PanelMatrix items={items} slds={slds} onOpen={openPanel} />}
-          {tab === 'bom' && ready && <BomCompare slds={slds} table={table!} />}
-          {tab === 'side' && slds.length > 0 && <SideBySide items={items} slds={slds} pick={pick} setPick={setPick} />}
-          {(tab === 'detail' || tab === 'json') && shown && (
+          {view === 'summary' && slds.length > 0 && <SummaryTable items={items} slds={slds} />}
+          {view === 'panels' && slds.length > 1 && <PanelMatrix items={items} slds={slds} onOpen={openPanel} />}
+          {view === 'bom' && ready && <BomCompare slds={slds} table={table!} />}
+          {view === 'side' && slds.length > 0 && <SideBySide items={items} slds={slds} pick={pick} setPick={setPick} busy={working} onSaveBom={saveBom} />}
+          {view === 'detail' && shown && (
             <>
               <div className="seg-light cmp-pick" role="group" aria-label="Choose SLD">
                 {slds.map((f, i) => (
                   <button key={i} aria-pressed={i === dSld} onClick={() => setDetail([i, 0])} title={f.file}>
-                    SLD {i + 1}: {f.file}
+                    {fileTag(f, i)}: {f.file}
                   </button>
                 ))}
               </div>
               {dPanels.length > 1 && (
-                <nav className="cmp-sheets cmp-sheets-flat" aria-label={`Panels in SLD ${dSld + 1}`}>
+                <nav className="cmp-sheets cmp-sheets-flat" aria-label={`Panels in ${fileTag(slds[dSld], dSld)}`}>
                   {dPanels.map((p, j) => (
                     <button key={j} aria-pressed={p === shown} onClick={() => setDetail([dSld, j])} title={p.name}>
                       {splitName(p.name)[1]}
@@ -788,13 +898,8 @@ export function CompareView({ hidden, maxChars, onBusy, onEdit }: Props) {
                   ))}
                 </nav>
               )}
-              {tab === 'detail' && (
-                <>
-                  <DocView doc={slds[dSld]?.doc ?? null} name={shown.name} region={shown.region} />
-                  <BomTable rows={shown.bom} />
-                </>
-              )}
-              {tab === 'json' && <pre className="json">{JSON.stringify(shown.sld, null, 2)}</pre>}
+              {shown.source !== 'bom' && <DocView doc={slds[dSld]?.doc ?? null} name={shown.name} region={shown.region} />}
+              <BomTable rows={shown.bom} />
             </>
           )}
         </div>

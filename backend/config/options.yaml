@@ -38,7 +38,7 @@ neutral_sizes:
 # Every panel has 3 sections, as in iSLD: Incoming, Outgoing, Other.
 # Inside them the app keeps finer types (incomer / bus coupler / metering, feeders / motor feeders).
 section_types:
-  - {value: INCOMER, label: "Incomer"}
+  - {value: INCOMER, label: "Incoming"}
   - {value: METERING, label: "Metering"}
   - {value: OUTGOING, label: "Feeders"}
   - {value: MOTOR_FEEDER, label: "Motor feeders (to CP)"}

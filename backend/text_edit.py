@@ -14,11 +14,21 @@ from typing import Any
 
 import registry
 from schema import SLD
-from text_sld import TextSldError, _feeder_extras, _std_busbar, classify
+from text_sld import TextSldError, _extra_name, _feeder_extras, _std_busbar, classify
 
 REF_RE = re.compile(r"\b([FM])\s*-?\s*(\d{1,3})(?:\s*(?:-|TO|–)\s*[FM]?\s*-?\s*(\d{1,3}))?\b")
 # Extra names (ELR, METERING, PROTECTION, LAMPS) come from config/components.yaml feeder_extras.
 
+
+# an accessory added on its own goes on the Incoming: the Incoming setting that draws it
+# the drawing symbols an added part brings (an Incoming made from an Excel BOM draws only those listed)
+INC_SYMS = {"ammeter": ["AM", "CT_A", "AS"], "voltmeter": ["VM", "VS"], "selector": ["AS", "VS"],
+            "relay": ["CT_P", "OC", "EF", "ST", "TL"]}
+INC_PART = {"ammeter": "av_meters", "voltmeter": "av_meters", "selector": "av_meters", "meter": "mfm", "spd": "spd",
+            "lamp": "lamps", "relay": "protection", "zct": "elr", "elr": "elr"}
+INC_NAME = {"ammeter": "ammeter / voltmeter", "voltmeter": "ammeter / voltmeter", "selector": "ammeter / voltmeter",
+            "meter": "meter (DM)", "spd": "surge arrester", "lamp": "indication lamps", "relay": "protection relays",
+            "zct": "ZCT + ELR", "elr": "ELR"}
 
 def _refs(t: str) -> list[str]:
     out: list[str] = []
@@ -88,8 +98,21 @@ def edit(sld: SLD, message: str) -> tuple[SLD, str]:
                 b["neutral"] = "HALF"
         done.append("busbar updated")
 
+    # ---- Incoming: "add SDU to the incoming" / "remove SDU from incoming" (components the user added)
+    incoming = re.search(r"\bINCOM\w*|\bMAIN\s+BREAKER|\bI\s*/\s*C\b", t)
+    user_named = registry.get().user_extras_in(t)
+    if incoming and user_named and re.search(r"\b(?:ADD|INSERT|INCLUDE|PUT|REMOVE|DELETE|DROP)\b", t):
+        drop = bool(re.search(r"\b(?:REMOVE|DELETE|DROP)\b", t))
+        for s in d["sections"]:
+            if s["type"] == "INCOMER":
+                cur = set(s["params"].get("extras") or [])
+                cur = cur - set(user_named) if drop else cur | set(user_named)
+                s["params"]["extras"] = [u for u in registry.get().user_extras if u in cur]
+        done.append(f"{'removed' if drop else 'added'} {', '.join(user_named)} on the Incoming")
+        incoming = None
+
     # ---- incomer
-    if re.search(r"\bINCOM\w*|\bMAIN\s+BREAKER|\bI\s*/\s*C\b", t) and not re.search(r"\b(?:ADD|REMOVE|DELETE)\b", t):
+    if incoming and not re.search(r"\b(?:ADD|REMOVE|DELETE)\b", t):
         it = classify(re.sub(r"\b(?:CHANGE|SET|MAKE|UPDATE|THE|INCOM\w*|TO|AS|=)\b", " ", t))
         for s in d["sections"]:
             if s["type"] != "INCOMER":
@@ -98,7 +121,7 @@ def edit(sld: SLD, message: str) -> tuple[SLD, str]:
             if it.af:
                 p["rating_a"], p["trip_a"] = it.af, min(it.at or it.af, it.af)
                 p["ct_ratio"] = f"{it.af}/5A"
-            if it.btype in ("ACB", "MCCB", "ISOLATOR"):
+            if it.btype in ("ACB", "MCCB", "ISOLATOR", *registry.user_breakers()):
                 p["breaker"] = it.btype
             if it.poles:
                 p["poles"] = it.poles
@@ -115,7 +138,7 @@ def edit(sld: SLD, message: str) -> tuple[SLD, str]:
             for b in d["busbar_sections"]:
                 if b["rating_a"] < it.af:
                     b["rating_a"] = _std_busbar(it.af)
-        done.append("incomer updated")
+        done.append("Incoming updated")
 
     refs = _refs(t)
     verb_add = re.search(r"^\s*(?:PLEASE\s+)?(?:ADD|INSERT|INCLUDE|PUT)\b", t)
@@ -129,8 +152,9 @@ def edit(sld: SLD, message: str) -> tuple[SLD, str]:
                 dev = devs[r][0]
                 cur = set(dev.get("extras") or [])
                 cur = cur - set(extras) if verb_remove else cur | set(extras)
-                dev["extras"] = [x for x in ("ELR", "METERING", "PROTECTION", "LAMPS") if x in cur]
-        done.append(f"{'removed' if verb_remove else 'added'} {', '.join(extras)} on {', '.join(refs)}")
+                dev["extras"] = [x for x in ("ELR", "METERING", "PROTECTION", "LAMPS", *registry.get().user_extras)
+                                 if x in cur]
+        done.append(f"{'removed' if verb_remove else 'added'} {', '.join(_extra_name(x) for x in extras)} on {', '.join(refs)}")
         refs = []
         verb_add = verb_remove = None
 
@@ -153,6 +177,9 @@ def edit(sld: SLD, message: str) -> tuple[SLD, str]:
     elif verb_add and not refs:
         body = re.sub(r"^\s*(?:PLEASE\s+)?(?:ADD|INSERT|INCLUDE|PUT)\s+(?:ONE\s+MORE|ANOTHER|MORE)?", " ", t)
         it = classify(body)
+        from text_sld import add_question
+        if (q := add_question(body, it)) is not None:
+            raise TextSldError(q)
         if it.kind == "breaker":
             outs = [s for s in d["sections"] if s["type"] == "OUTGOING"]
             if not outs:
@@ -180,8 +207,25 @@ def edit(sld: SLD, message: str) -> tuple[SLD, str]:
                 mots[-1]["motors"].append({"id": f"M{n0 + k}", "kw": it.kw, "starter": it.starter,
                                            "load_name": it.load or "Motor", "extras": []})
             done.append(f"added {it.qty} × {it.kw:g} kW motor feeder")
+        elif it.kind in INC_PART:
+            # an ammeter, meter, surge arrester ... on its own: it goes on the Incoming
+            from text_sld import _ammeter_range
+            rng = _ammeter_range(body) if it.kind == "ammeter" else None
+            for s in d["sections"]:
+                if s["type"] != "INCOMER":
+                    continue
+                prm = s["params"]
+                if rng is not None and prm.get("av_meters"):
+                    # the Incoming has its ammeter already: this one is drawn beside it with its own range
+                    prm["extra_ammeters"] = (list(prm.get("extra_ammeters") or []) + [rng] * max(1, it.qty))[:6]
+                else:
+                    prm[INC_PART[it.kind]] = True
+                    # a drawing from an Excel BOM lists its Incoming symbols one by one: add this one's too
+                    if prm.get("parts") is not None:
+                        prm["parts"] = list(dict.fromkeys([*prm["parts"], *INC_SYMS.get(it.kind, [])]))
+            done.append(f"added {'ammeter 0-%dA' % rng if rng is not None else INC_NAME.get(it.kind, it.kind)} to the Incoming")
         elif not done:
-            raise TextSldError("Say what to add with its rating, for example: add 2 nos 63A TPN MCCB for AC.")
+            raise TextSldError("What do you want to add? For example: add ammeter, add 2 nos 63A TPN MCCB.")
 
     # ---- change given feeders
     elif refs:
@@ -227,7 +271,7 @@ def edit(sld: SLD, message: str) -> tuple[SLD, str]:
             done.append(f"changed {n} feeder(s) from {a.af}A to {b.af}A")
 
     if not done:
-        raise TextSldError("I could not read that change. Try: add 2 nos 63A TPN MCCB for AC, remove F3, "
+        raise TextSldError("I could not read that change. Try: add 2 nos 63A TPN MCCB, remove F3, "
                            "change F2 to 200A, add ELR to F1, busbar 3200A, or page A0. "
                            "Or use Edit components for any other change.")
     try:

@@ -15,23 +15,25 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 import autofix
+import bom_template
 import compare
 import history
 import llm
 import registry
 import text_edit
 import text_sld
+import user_components
 import pdf_commands
 import pdf_editor
 import steps
 from bom_engine import bom_counts, build_bom
 from exporter import export_bom
-from renderer import render, render_set
+from renderer import render, render_set, set_sheets
 from schema import SLD, options
 from sld_builder import OUTPUT_DIR, build_sld, next_drawing_no, sld_to_state
 from other import other_details
@@ -42,7 +44,7 @@ log = logging.getLogger("reverse_sld")
 MAX_CHARS = options()["limits"]["max_input_chars"]
 registry.get()  # a mistake in config/components.yaml stops the server here with a clear message
 
-app = FastAPI(title="Reverse SLD")
+app = FastAPI(title="SLD")
 OUTPUT_DIR.mkdir(exist_ok=True)
 app.mount("/files", StaticFiles(directory=OUTPUT_DIR), name="files")
 
@@ -193,7 +195,8 @@ def _generate_inner(sld: SLD) -> dict[str, Any]:
         return {"ok": False, "errors": check.errors, "warnings": check.warnings, "sld": sld.model_dump(),
                 "suggestion": autofix.suggest(sld)}
     stem = f"{sld.project.drawing_no or 'drawing'}_{datetime.now():%H%M%S%f}"
-    jpg = render(sld, OUTPUT_DIR / f"{stem}.jpg")
+    regions: dict[str, list[float]] = {}
+    jpg = render(sld, OUTPUT_DIR / f"{stem}.jpg", regions)
     lines = build_bom(sld)
     xlsx = export_bom(sld, lines, OUTPUT_DIR / f"{stem}_BOM.xlsx")
     return {
@@ -201,6 +204,7 @@ def _generate_inner(sld: SLD) -> dict[str, Any]:
         "image_url": f"/files/{jpg.name}", "excel_url": f"/files/{xlsx.name}",
         "pdf_url": f"/files/{jpg.with_suffix('.pdf').name}",
         "bom": [ln.to_dict() for ln in lines], "counts": bom_counts(sld, lines), "other": other_details(sld),
+        "regions": regions,
     }
 
 
@@ -245,7 +249,7 @@ def chat(body: ChatIn) -> dict[str, Any]:
             built = text_sld.from_prompt(msg)
             result = _generate(built.sld)
             return {"intent": "create", "reply": "", "result": result,
-                    "read": _rules_reply("Read from your description (no AI):", built.read_as, built.notes)}
+                    "read": _rules_reply("Read from your description:", built.read_as, built.notes)}
         except text_sld.TextSldError as e:
             rule_error = str(e)
             if current is None and not llm.available():
@@ -283,6 +287,14 @@ def chat(body: ChatIn) -> dict[str, Any]:
     return {"intent": out["intent"], "reply": out["reply"], "result": result}
 
 
+@app.get("/api/template/bom.xlsx")
+def bom_template_file() -> Response:
+    """The blank BOM workbook (Board / Section / Item / Specification / Qty / ...) to fill and upload."""
+    return Response(bom_template.build(),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="SLD_BOM_Template.xlsx"'})
+
+
 class ExcelIn(BaseModel):
     name: str
     data: str  # base64 file content
@@ -307,20 +319,70 @@ def generate_excel(body: ExcelIn) -> dict[str, Any]:
     return {"panels": panels, "result": result, "drawn": first["name"] if first else None}
 
 
+class RowsIn(BaseModel):
+    panel: str
+    sheet: str = ""
+    header: list[str] = []
+    rows: list[list[str]]
+    page: str = "AUTO"
+    basis: list[list[str] | None] | None = None   # each row's cells as last read as a part (None: a new row)
+
+
+@app.post("/api/generate/excel_rows")
+def generate_excel_rows(body: RowsIn) -> dict[str, Any]:
+    """The Excel rows of one panel, edited beside its drawing -> that panel again, drawn."""
+    if len(body.rows) > text_sld.SOURCE_MAX_ROWS:
+        raise HTTPException(400, f"A panel can have up to {text_sld.SOURCE_MAX_ROWS} rows.")
+    panel = text_sld.from_rows(body.panel, body.sheet, body.header, body.rows, body.page or "AUTO", body.basis)
+    result = _generate(SLD.model_validate(panel["sld"])) if panel["sld"] else None
+    return {"panel": panel, "result": result}
+
+
+class ExcelEditIn(RowsIn):
+    message: str
+    marks: list[str] = []
+    links: dict[str, list[str]] = {}
+
+
+@app.post("/api/excel/edit")
+def excel_edit_rows(body: ExcelEditIn) -> dict[str, Any]:
+    """A chat edit on a drawing made from an Excel BOM: made in its rows (they stay the source), then the
+    panel is read again from them and drawn. Changed / added rows come back marked to highlight them."""
+    import excel_edit
+    msg = body.message.strip()
+    if not msg:
+        raise HTTPException(400, "Type a message first.")
+    if len(msg) > MAX_CHARS:
+        raise HTTPException(400, f"Keep the message under {MAX_CHARS} characters.")
+    try:
+        rows, marks, reply, page = excel_edit.edit_rows(body.header, body.rows, body.marks, body.links, msg)
+    except text_sld.TextSldError as e:
+        return {"reply": str(e), "panel": None, "result": None, "page": ""}
+    panel = text_sld.from_rows(body.panel, body.sheet, body.header, rows, page or body.page or "AUTO")
+    if panel.get("source"):
+        panel["source"]["marks"] = marks
+    result = _generate(SLD.model_validate(panel["sld"])) if panel["sld"] else None
+    if panel["error"]:
+        reply = f"{reply} But the panel could not be read from the rows: {panel['error']}"
+    return {"reply": reply, "panel": panel, "result": result, "page": page}
+
+
 class SetIn(BaseModel):
     slds: list[dict[str, Any]]
     page: str = "AUTO"
     name: str = ""
+    drawing_no: str = ""   # the same set drawn again (e.g. an older one, to add its highlight regions): keep its number
 
 
 SET_MAX = 200          # panels in one set
-SET_DEFAULT_PAGE = "A0"  # "Auto": every board on one big sheet, like a consultant's board schedule
+SET_AUTO_PAGES = ["A3", "A2", "A1"]  # "Auto": the smallest of these that holds every board readably,
+SET_MULTI_PAGE = "A1"                  # else A1 sheets, as many as needed (text never shrunk to fit)
 
 
 @app.post("/api/generate/set")
 def generate_set(body: SetIn) -> dict[str, Any]:
-    """Several panels (every panel of an Excel BOM) -> one PDF. Page "AUTO": every board on one A0 sheet
-    (text made smaller if needed). A chosen page size: small panels side by side on a sheet, more sheets
+    """Several panels (every panel of an Excel BOM) -> one PDF. Page "AUTO": the smallest sheet (A3 / A2 / A1)
+    that holds every board at a readable size, else as many A1 sheets as needed. A chosen page size: small panels side by side on a sheet, more sheets
     when one is full. Panels with errors are left out and listed. Also one BOM Excel for the whole set
     (by panel and section, and consolidated)."""
     if not body.slds:
@@ -344,13 +406,17 @@ def generate_set(body: SetIn) -> dict[str, Any]:
     if not good:
         return {"ok": False, "skipped": skipped, "errors": ["None of the panels can be drawn. Fix them one by one first."]}
     sizes = [str(p["value"] if isinstance(p, dict) else p) for p in options()["page_sizes"]]
-    size = body.page if body.page in sizes else SET_DEFAULT_PAGE
-    drawing_no = next_drawing_no()
+    if body.page in sizes:
+        size = body.page
+    else:   # Auto: readable text, one more sheet when a sheet is full
+        size = next((s for s in SET_AUTO_PAGES if s in sizes and set_sheets(good, s) == 1), SET_MULTI_PAGE)
+    drawing_no = re.sub(r"[^\w.\-]", "", body.drawing_no)[:40] or next_drawing_no()
     title = (body.name or "Panels").strip()[:60]
     stem = OUTPUT_DIR / f"{drawing_no}_SET_{datetime.now():%H%M%S%f}"
     try:
+        sheet_regions: list[dict[str, dict[str, list[float]]]] = []
         pdf, jpgs, sheets = render_set(good, stem.with_suffix(".jpg"), size, "landscape", title, drawing_no,
-                                       one_sheet=body.page not in sizes)
+                                       one_sheet=False, regions=sheet_regions)
         lines = []
         for sld in good:
             # one Excel for the set: each section is named with its panel, so groups stay apart
@@ -365,8 +431,9 @@ def generate_set(body: SetIn) -> dict[str, Any]:
         return {"ok": False, "skipped": skipped, "errors": [f"The drawings could not be made: {exc}"]}
     return {"ok": True, "errors": [], "skipped": skipped, "drawing_no": drawing_no, "page": size,
             "pdf_url": f"/files/{pdf.name}", "excel_url": f"/files/{xlsx.name}",
-            "sheets": [{"image_url": f"/files/{j.name}", "thumb_url": f"/files/{j.stem}_s.jpg", "panels": names}
-                       for j, names in zip(jpgs, sheets)]}
+            # regions: where each panel's parts are on the sheet, to highlight an Excel row's part there
+            "sheets": [{"image_url": f"/files/{j.name}", "thumb_url": f"/files/{j.stem}_s.jpg", "panels": names,
+                        "regions": reg} for j, names, reg in zip(jpgs, sheets, sheet_regions)]}
 
 
 # ------------------------------------------------------------------ compare SLDs
@@ -380,7 +447,8 @@ class UploadIn(BaseModel):
 class CompareItem(BaseModel):
     name: str
     source: str = "json"
-    sld: dict[str, Any]
+    sld: dict[str, Any] | None = None
+    bom: list[dict[str, Any]] | None = None   # an uploaded BOM sheet (source "bom"): its rows as read
     sld_index: int = 0  # which uploaded SLD (file) this panel belongs to
 
 
@@ -400,6 +468,11 @@ def _analyse_all(items: list[CompareItem]) -> list[dict[str, Any]]:
         raise HTTPException(400, f"Compare up to {compare.MAX_FILES} SLDs at a time.")
     out = []
     for it in items:
+        if it.source == "bom":
+            out.append({**compare.analyse_bom(it.name, it.bom or []), "sld_index": it.sld_index})
+            continue
+        if it.sld is None:
+            raise HTTPException(400, f"File {it.sld_index + 1} ({it.name}): it has no SLD.")
         try:
             out.append({**compare.analyse(it.name, SLD.model_validate(it.sld), it.source), "sld_index": it.sld_index})
         except ValidationError as e:
@@ -409,7 +482,14 @@ def _analyse_all(items: list[CompareItem]) -> list[dict[str, Any]]:
 
 @app.post("/api/compare/read")
 def compare_read(body: UploadIn) -> dict[str, Any]:
-    """Read one uploaded file (JSON, image or PDF) and work out the BOM of each panel in it."""
+    """Read one uploaded file (JSON, image or PDF) and work out the BOM of each panel in it.
+    A BOM sheet (Excel / CSV) is read as it is."""
+    if compare.is_bom(body.name):
+        try:
+            rows, notes = compare.read_bom(body.name, body.data)
+        except compare.CompareError as e:
+            raise HTTPException(400, f"{body.name}: {e}") from None
+        return {"items": [{**compare.analyse_bom(body.name, rows, notes), "region": None}]}
     try:
         panels = compare.read_sld(body.name, body.mime, body.data)
     except compare.CompareError as e:
@@ -425,7 +505,7 @@ def compare_read(body: UploadIn) -> dict[str, Any]:
 @app.post("/api/compare")
 def compare_run(body: CompareIn) -> dict[str, Any]:
     if len({it.sld_index for it in body.items}) < 2:
-        raise HTTPException(400, "Upload at least 2 SLDs to compare.")
+        raise HTTPException(400, "Upload at least 2 files (SLD or BOM) to compare.")
     items = _analyse_all(body.items)
     return {"items": items, "table": compare.compare(items)}
 
@@ -438,7 +518,7 @@ def compare_chat(body: CompareChatIn) -> dict[str, Any]:
     if len(msg) > MAX_CHARS:
         raise HTTPException(400, f"Keep the message under {MAX_CHARS} characters.")
     if len({it.sld_index for it in body.items}) < 2:
-        raise HTTPException(400, "Upload at least 2 SLDs to compare first.")
+        raise HTTPException(400, "Upload at least 2 files (SLD or BOM) to compare first.")
     items = _analyse_all(body.items)
     context = compare.chat_context(items, compare.compare(items))
     try:
@@ -504,6 +584,7 @@ class PdfApplyIn(BaseModel):
     plan_id: str
     ids: list[str]
     prompt: str = ""
+    moves: dict[str, list[float]] = {}   # change id -> [dx, dy]: its cloud was dragged (page fractions)
 
 
 class PdfGotoIn(BaseModel):
@@ -555,6 +636,68 @@ def registry_reload() -> dict[str, Any]:
     return {"ok": True, "components": len(reg.components)}
 
 
+# ------------------------------------------------------------------ components the user adds (no code change)
+
+class UserComponentIn(BaseModel):
+    name: str
+    label: str = ""
+    words: list[str] | str = []
+    description: str = ""
+    rating: str = ""
+    placement: str
+    category: str = "accessory"
+    rating_style: str = "amp"
+    bom_items: list[dict[str, Any]] = []
+    image: str | None = None          # base64 PNG / JPG of the symbol (data: URL prefix allowed)
+
+
+class ImageIn(BaseModel):
+    image: str
+
+
+def _image_bytes(b64: str | None) -> bytes | None:
+    if not b64:
+        return None
+    try:
+        return base64.b64decode(b64.split(",", 1)[-1], validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "The picture could not be read. Upload it again.") from None
+
+
+def _user_call(fn: Any, *args: Any) -> Any:
+    try:
+        return fn(*args)
+    except user_components.UserComponentError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.get("/api/user-components")
+def user_component_list() -> list[dict[str, Any]]:
+    return user_components.listing()
+
+
+@app.post("/api/user-components/trace")
+def user_component_trace(body: ImageIn) -> dict[str, Any]:
+    """Picture of a symbol -> its outline, for the preview (nothing is saved)."""
+    return _user_call(user_components.trace, _image_bytes(body.image) or b"")
+
+
+@app.post("/api/user-components")
+def user_component_add(body: UserComponentIn) -> dict[str, Any]:
+    return _user_call(user_components.save, body.model_dump(exclude={"image"}), _image_bytes(body.image))
+
+
+@app.put("/api/user-components/{cid}")
+def user_component_update(cid: str, body: UserComponentIn) -> dict[str, Any]:
+    return _user_call(user_components.save, body.model_dump(exclude={"image"}), _image_bytes(body.image), cid)
+
+
+@app.delete("/api/user-components/{cid}")
+def user_component_delete(cid: str) -> dict[str, Any]:
+    _user_call(user_components.remove, cid)
+    return {"deleted": True}
+
+
 @app.get("/api/pdf/{doc_id}")
 def pdf_info(doc_id: str) -> dict[str, Any]:
     return _pdf_call(pdf_editor.info, doc_id)
@@ -600,7 +743,7 @@ def pdf_plan(doc_id: str, body: PdfPlanIn) -> dict[str, Any]:
 
 @app.post("/api/pdf/{doc_id}/apply")
 def pdf_apply(doc_id: str, body: PdfApplyIn) -> dict[str, Any]:
-    return _pdf_call(pdf_editor.apply, doc_id, body.plan_id, body.ids, body.prompt)
+    return _pdf_call(pdf_editor.apply, doc_id, body.plan_id, body.ids, body.prompt, body.moves)
 
 
 @app.post("/api/pdf/{doc_id}/undo")

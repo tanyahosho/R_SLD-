@@ -32,7 +32,7 @@ def validate(sld: SLD) -> CheckResult:
     loads = [s for s in sld.sections if s.type in ("OUTGOING", "MOTOR_FEEDER")]
 
     if not incomers:
-        res.errors.append("There is no incomer. Add an Incomer section first.")
+        res.errors.append("There is no Incoming. Add an Incoming section first.")
     if len(busbars) == 2 and not couplers:
         res.errors.append("There are 2 busbar sections but no bus coupler. Add a Bus Coupler.")
     if len(busbars) == 1 and couplers:
@@ -71,20 +71,20 @@ def validate(sld: SLD) -> CheckResult:
         bb = busbars[s.busbar_section]
         if bb.rating_a < p.rating_a:
             res.errors.append(
-                f"{s.id}: busbar {bb.id} ({bb.rating_a}A) is smaller than the incomer ({p.rating_a}A)."
+                f"{s.id}: busbar {bb.id} ({bb.rating_a}A) is smaller than the Incoming ({p.rating_a}A)."
             )
         if p.breaker == "ACB" and p.rating_a < cfg["acb_min_rating_a"]:
             res.errors.append(
                 f"{s.id}: ACBs are not made at {p.rating_a}A. Use an MCCB below {cfg['acb_min_rating_a']}A."
             )
         if single_phase and p.poles > 2:
-            res.errors.append(f"{s.id}: a {p.poles}P incomer cannot be used on a 230V 1Ph supply.")
+            res.errors.append(f"{s.id}: a {p.poles}P Incoming cannot be used on a 230V 1Ph supply.")
         if p.breaker == "ISOLATOR":
             res.warnings.append(f"{s.id}: an isolator gives no overload or short-circuit protection. "
                                 "Make sure the upstream board protects this panel.")
         if ct_primary(p.ct_ratio) != p.rating_a:
             res.warnings.append(
-                f"{s.id}: CT primary ({p.ct_ratio}) does not match the incomer rating ({p.rating_a}A)."
+                f"{s.id}: CT primary ({p.ct_ratio}) does not match the Incoming rating ({p.rating_a}A)."
             )
 
     # Coupler bus: incomers on either side count; fall back to max incomer
@@ -98,13 +98,13 @@ def validate(sld: SLD) -> CheckResult:
 
     for bb in busbars.values():
         if bb.id not in inc_rating and max_inc and not couplers:
-            res.errors.append(f"Busbar {bb.id} has no incomer.")
+            res.errors.append(f"Busbar {bb.id} has no Incoming.")
 
     for s in loads:
         ref = inc_rating.get(s.busbar_section, max_inc)
         for f in s.feeders:
             if ref and f.rating_a > ref:
-                res.errors.append(f"{f.id}: feeder {f.rating_a}A is larger than the incomer ({ref}A).")
+                res.errors.append(f"{f.id}: feeder {f.rating_a}A is larger than the Incoming ({ref}A).")
             if single_phase and f.poles > 2:
                 res.errors.append(f"{f.id}: a {f.poles}P device cannot be used on a 230V 1Ph supply.")
         for m in s.motors:
@@ -114,7 +114,7 @@ def validate(sld: SLD) -> CheckResult:
                                     f"(Star-Delta is for motors above {dol_max:g} kW).")
             flc = _motor_flc(m.kw)
             if ref and flc > ref:
-                res.errors.append(f"{m.id}: motor FLC ~{flc:.0f}A is more than the incomer ({ref}A).")
+                res.errors.append(f"{m.id}: motor FLC ~{flc:.0f}A is more than the Incoming ({ref}A).")
             if single_phase:
                 res.errors.append(f"{m.id}: a 3Ph motor starter will not work on a 230V 1Ph supply.")
 
@@ -124,7 +124,7 @@ def validate(sld: SLD) -> CheckResult:
         if total > cfg["outgoing_sum_factor"] * ref:
             res.warnings.append(
                 f"Busbar {bb_id}: outgoing total {total}A is more than "
-                f"{cfg['outgoing_sum_factor']}x the incomer ({ref}A). Check the diversity."
+                f"{cfg['outgoing_sum_factor']}x the Incoming ({ref}A). Check the diversity."
             )
 
     # Page capacity

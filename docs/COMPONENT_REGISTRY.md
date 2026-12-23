@@ -433,6 +433,34 @@ If consultant B uses a **different label** for the same device (`MCB-M`, say), a
 
 ## 8. How to make changes
 
+### Case 0: a user adds a component from the app (no code, no YAML editing)
+
+**Components** in the top bar opens *My components*. The user gives a name, the label written on drawings
+(like `SDU`), an optional description and rating (like `63A`), where it sits (Incoming or outgoing feeder), and
+a picture of the symbol. The picture is traced into a filled outline with OpenCV (no AI) and shown as a preview
+before saving. The rating is written before the label on the drawing (`63A SDU`). The BOM line is made from them:
+item = name, spec = rating (or "to suit" the rating of the line it sits on) + description. A component drawn in
+place of the breaker takes its rating from each feeder / the Incoming, and its description is added to the
+breaker's BOM line.
+
+| Where it is drawn | What it becomes |
+|---|---|
+| In place of the breaker | a new breaker type for the Incoming and for outgoing feeders (shape `custom`) |
+| On the line | an extra drawn in the line just above the breaker (Incoming: `params.extras`; feeders / motors: `extras`) |
+| Beside the line | the same, drawn left of the line with a short tap |
+
+Saved to `config/user_components.yaml` (written by the app; `components.yaml` is never rewritten) and
+`config/symbols/<key>.json` (outline) + `<key>.png` (the picture). Before a save, the whole registry is loaded
+with the change; a clash (a word another component already uses, a taken id) is refused with a plain message
+and nothing is written. The old user file is copied to `config/backups/`, then the registry reloads (no restart).
+
+From then on the component is read and drawn everywhere: prompts and Excel BOMs (`100A MCCB with SDU`), edit
+prompts (`add SDU to F2`, `add SDU to the incoming`), PDF / OCR reading and Compare (by its label), the BOM, and Edit PDF
+(add / replace / remove, found by its label). Works on the Incoming, outgoing feeders and motor feeders (not on metering / bus coupler);
+behaviour is limited to the three placements; on a drawing it is found by its label, not by its shape alone.
+
+API: `GET/POST /api/user-components`, `PUT/DELETE /api/user-components/{id}`, `POST /api/user-components/trace`.
+
 ### Case A: a new name for an existing component (most common). YAML only.
 
 1. Open `components.yaml` and add the name to `words`:

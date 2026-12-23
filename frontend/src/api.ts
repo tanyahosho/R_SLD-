@@ -1,4 +1,4 @@
-import type { AppConfig, ChatResult, CompareItem, ExcelResult, CompareTable, FixSuggestion, GenerateResult, Primitive, SavedChat, SavedChatData, SavedChatSummary, SetResult, Sld, Step, WizardState } from './types'
+import type { AppConfig, ChatResult, CompareItem, ExcelPanel, ExcelResult, CompareTable, FixSuggestion, GenerateResult, Primitive, SavedChat, SavedChatData, SavedChatSummary, SetResult, Sld, Step, SymbolOutline, UserComponent, UserComponentIn, WizardState } from './types'
 
 async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response
@@ -21,7 +21,9 @@ async function request<T>(method: string, url: string, body?: unknown, signal?: 
 const post = <T,>(url: string, body?: unknown) => request<T>('POST', url, body)
 
 /** The backend re-derives BOMs from the SLD, so only send what it needs. */
-const slim = (it: CompareItem) => ({ name: it.name, source: it.source, sld: it.sld, sld_index: it.sld_index })
+const slim = (it: CompareItem) => (it.source === 'bom'
+  ? { name: it.name, source: it.source, bom: it.bom, sld_index: it.sld_index }   // a BOM sheet: its rows are the data
+  : { name: it.name, source: it.source, sld: it.sld, sld_index: it.sld_index })
 
 type WizardOut = { state: WizardState; step: Step }
 
@@ -47,9 +49,16 @@ export const api = {
   /** Excel / CSV BOM (Qty + Description) -> SLD, read by rules (no AI) */
   excel: (name: string, data: string, page: string) =>
     post<ExcelResult>('/api/generate/excel', { name, data, page: page || 'AUTO' }),
+  /** The rows of one Excel panel, edited beside its drawing -> that panel again, drawn */
+  excelRows: (panel: string, sheet: string, header: string[], rows: string[][], page: string, basis?: (string[] | null)[]) =>
+    post<{ panel: ExcelPanel; result: GenerateResult | null }>('/api/generate/excel_rows', { panel, sheet, header, rows, page: page || 'AUTO', basis }),
+  /** A chat edit on an Excel drawing: made in its rows, then that panel read again and drawn */
+  excelEdit: (b: { panel: string; sheet: string; header: string[]; rows: string[][]; marks: string[]; links: Record<string, string[]>; message: string; page: string }) =>
+    post<{ reply: string; panel: ExcelPanel | null; result: GenerateResult | null; page: string }>('/api/excel/edit', { ...b, page: b.page || 'AUTO' }),
   /** Several panels -> one multi-page PDF (small panels share a sheet) + one BOM Excel */
-  drawSet: (slds: Sld[], page: string, name: string) =>
-    post<SetResult>('/api/generate/set', { slds, page: page || 'AUTO', name }),
+  /** drawingNo: the same set drawn again keeps its number */
+  drawSet: (slds: Sld[], page: string, name: string, drawingNo = '') =>
+    post<SetResult>('/api/generate/set', { slds, page: page || 'AUTO', name, drawing_no: drawingNo }),
   compare: {
     /** signal: Stop reading (the upload is dropped) */
     read: (name: string, mime: string, data: string, signal?: AbortSignal) =>
@@ -58,6 +67,14 @@ export const api = {
       post<{ items: CompareItem[]; table: CompareTable }>('/api/compare', { items: items.map(slim) }),
     chat: (message: string, items: CompareItem[], past: { role: string; text: string }[]) =>
       post<{ reply: string; tone: 'error' | null }>('/api/compare/chat', { message, items: items.map(slim), past }),
+  },
+  /** Components the user adds without code (config/user_components.yaml) */
+  userComponents: {
+    list: () => request<UserComponent[]>('GET', '/api/user-components'),
+    trace: (image: string) => post<SymbolOutline>('/api/user-components/trace', { image }),
+    add: (body: UserComponentIn) => post<UserComponent>('/api/user-components', body),
+    update: (id: string, body: UserComponentIn) => request<UserComponent>('PUT', `/api/user-components/${encodeURIComponent(id)}`, body),
+    remove: (id: string) => request<{ deleted: boolean }>('DELETE', `/api/user-components/${encodeURIComponent(id)}`),
   },
   history: {
     list: () => request<SavedChatSummary[]>('GET', '/api/history'),

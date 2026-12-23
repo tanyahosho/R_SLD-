@@ -58,6 +58,16 @@ def _label(key: str, value: str) -> str:
     return value
 
 
+def _user_lines(sb: _SectionBom, cid: str, rating: int, tag: str) -> bool:
+    """BOM lines of a component the user added (its bom_items). False if cid is not one."""
+    c = registry.get().get(cid)
+    if c is None or not c.user:
+        return False
+    for it in c.bom_items:
+        sb.add(ACC, it.item, it.spec.replace("{rating_a}", str(rating)), it.qty, it.unit, tag)
+    return True
+
+
 def _pick_range(ranges: list[list[float]], value: float) -> list[float] | None:
     for lo, hi in ranges:
         if lo <= value <= hi:
@@ -76,13 +86,69 @@ def _fmt(x: float) -> str:
 def _breaker(sb: _SectionBom, btype: str, rating: int, poles: int, tag: str, label_key: str = "feeder_types",
              trip: int | None = None) -> None:
     rate = f"{rating}AF/{trip or rating}AT" if registry.rating_style(btype) == "af_at" else f"{rating}A"
-    sb.add(MAIN, _label(label_key, btype), f"{rate} {poles}P", 1, "No", tag)
+    user = registry.get().get(btype)
+    extra = f", {user.description}" if user is not None and user.user and user.description else ""
+    sb.add(MAIN, _label(label_key, btype), f"{rate} {poles}P{extra}", 1, "No", tag)
 
 
-def _extras(sb: _SectionBom, names: list[str], rating: int, tag: str) -> None:
+# a BOM rule line -> the drawing symbol it counts (an Incoming that lists its parts one by one drops the rest)
+PART_OF = {"Protection CT": "CT_P", "IDMTL overcurrent relay (O/C)": "OC", "IDMTL/DTL earth fault relay (E/F)": "EF",
+           "Shunt trip (S/T)": "ST", "Time lag device (T/L)": "TL", "Ammeter": "AM", "Ammeter selector switch": "AS",
+           "Voltmeter": "VM", "Voltmeter selector switch": "VS"}
+
+
+def _part_of(rule: dict) -> str | None:
+    item = str(rule.get("item", ""))
+    if item == "Current transformer" and "ammeter" in str(rule.get("spec", "")):
+        return "CT_A"
+    return PART_OF.get(item)
+
+
+def _comps(sb: _SectionBom, comps: list[str], tag: str, labels: dict[str, str] | None = None) -> None:
+    """Components an Excel BOM lists that are drawn in their own symbol (Time switch, Contactor ...).
+    "CT~7": an edited row drawn in that symbol; "BOX~7": one no symbol draws, counted by its own text."""
+    for key in comps:
+        cid = key.split("~")[0]
+        if cid == "BOX":
+            sb.add(ACC, (labels or {}).get(f"C:{key}") or "Item as written in the Excel", "", 1, "No", tag)
+            continue
+        c = registry.get().get(cid)
+        if c is not None:
+            sb.add(METER if c.category in ("meter", "relay") else ACC, c.name, "", 1, "No", tag)
+
+
+def _meter_named(rule: dict, label: str) -> dict:
+    """The DM line of a meter written in the rows as kWh / MFM / PQM: that meter's name."""
+    if label == "DM" or "DM" not in str(rule.get("item", "")):
+        return rule
+    for cid, c in registry.get().components.items():
+        if c.symbol and c.symbol.tokens and c.symbol.tokens[0] == label:
+            return {**rule, "item": c.name}
+    return {**rule, "item": f"Meter ({label})"}
+
+
+def _extras(sb: _SectionBom, names: list[str], rating: int, tag: str, fuses: tuple[int, int] = (2, 2),
+            has=lambda _k: True, meter: str = "DM", meter_parts: bool = False) -> None:
+    """fuses: the DM supply fuse and the lamp fuse (A), as the BOM rows give them.
+    has(part): is this symbol drawn (an Incoming that lists its parts one by one)."""
     for name in names:
+        if _user_lines(sb, name, rating, tag):
+            continue
         for rule in rules()["extras"][name]:
-            sb.add_rule(METER if name in ("METERING", "PROTECTION") else ACC, rule, tag=tag, rating_a=rating)
+            if rule.get("needs") == "zct" and not registry.builtin_zct():
+                continue
+            if (part := _part_of(rule)) and not has(part):
+                continue
+            # an outgoing way of an Excel BOM: its metering CT and meter only when rows list them
+            if meter_parts and name == "METERING" and \
+                    (mp := {"Current transformer": "CT_M", "Digital meter (DM)": "DM"}.get(str(rule.get("item")))) and not has(mp):
+                continue
+            if name == "METERING":
+                rule = _meter_named(rule, meter)
+            if rule.get("item") == "Fuse" and not (fuses[1] if "lamp_fuse" in str(rule.get("spec")) else fuses[0]):
+                continue    # an Excel BOM lists no fuse: none is drawn, none is counted
+            sb.add_rule(METER if name in ("METERING", "PROTECTION") else ACC, rule, tag=tag, rating_a=rating,
+                        meter_fuse_a=fuses[0], lamp_fuse_a=fuses[1])
 
 
 def _lugs(sb: _SectionBom, rating: int, poles: int, tag: str) -> None:
@@ -96,24 +162,40 @@ def _lugs(sb: _SectionBom, rating: int, poles: int, tag: str) -> None:
 def _incomer(sb: _SectionBom, s: Section) -> None:
     r = rules()["incomer"]
     p: IncomerParams = s.params  # type: ignore[assignment]
+    _user_lines(sb, p.breaker, p.rating_a, s.id)          # an Incoming breaker the user added
+    for e in p.extras:                                    # components the user added on / beside the line
+        _user_lines(sb, e, p.rating_a, s.id)
     _breaker(sb, p.breaker, p.rating_a, p.poles, s.id, "incomer_breakers", p.trip)
     if p.protection and p.breaker in ("ACB", "MCCB"):
-        _extras(sb, ["PROTECTION"], p.rating_a, s.id)
+        _extras(sb, ["PROTECTION"], p.rating_a, s.id, has=p.has)
     if p.breaker == "ACB":
         for acc in r["acb_accessories"]:
             sb.add_rule(ACC, acc, tag=s.id)
     if p.mfm:
         sb.add(METER, "Current transformer", f"{p.ct_ratio}, {r['ct_spec']}", r["ct_qty"], "No", s.id)
-        sb.add_rule(METER, r["mfm"], tag=s.id)
+        sb.add_rule(METER, _meter_named(r["mfm"], p.dm_label), tag=s.id)
+    _comps(sb, p.comps, s.id, p.labels)
     if p.av_meters:
         for m in r["analog_meters"]:
-            sb.add_rule(METER, m, tag=s.id, ct_primary=ct_primary(p.ct_ratio))
+            if (part := _part_of(m)) and not p.has(part):
+                continue
+            full = p.ammeter_a if part == "AM" and p.ammeter_a else ct_primary(p.ct_ratio)
+            sb.add_rule(METER, m, tag=s.id, ct_primary=full)
+    for a in dict.fromkeys(p.extra_ammeters):   # ammeters the user added, each with its own range
+        sb.add(METER, "Ammeter", f"0-{a}A", p.extra_ammeters.count(a), "No", s.id)
     if p.lamps:
         sb.add_rule(ACC, r["lamps"], tag=s.id)
-    if p.mfm or p.av_meters or p.lamps:
-        sb.add_rule(ACC, r["control_mcb"], tag=s.id)
+    # the control fuses: one set for the meters and one for the lamps, or one set for both when they are the same
+    meters = (p.mfm or p.av_meters) and p.meter_fuse_a > 0
+    lamps_fuse = p.lamps and p.lamp_fuse_a > 0
+    if meters and lamps_fuse and p.meter_fuse_a != p.lamp_fuse_a:
+        sb.add_rule(ACC, r["control_mcb"], tag=s.id, fuse_a=p.meter_fuse_a, use="meter")
+        sb.add_rule(ACC, r["control_mcb"], tag=s.id, fuse_a=p.lamp_fuse_a, use="lamp")
+    elif meters or lamps_fuse:
+        sb.add_rule(ACC, r["control_mcb"], tag=s.id, fuse_a=p.meter_fuse_a if meters else p.lamp_fuse_a,
+                    use="meter / lamp" if meters and lamps_fuse else "meter" if meters else "lamp")
     if p.spd:
-        sb.add_rule(ACC, r["spd"], tag=s.id)
+        sb.add_rule(ACC, r["spd"], tag=s.id, spd_class=p.spd_class)
         sb.add_rule(ACC, r["spd_backup_mcb"], tag=s.id)
     _lugs(sb, p.rating_a, p.poles, s.id)
 
@@ -140,7 +222,9 @@ def _outgoing(sb: _SectionBom, s: Section) -> None:
     modules = 0
     for f in s.feeders:
         _breaker(sb, f.type, f.rating_a, f.poles, f.id, trip=f.trip)
-        _extras(sb, f.extras, f.rating_a, f.id)
+        _user_lines(sb, f.type, f.rating_a, f.id)
+        _extras(sb, f.extras, f.rating_a, f.id, (f.meter_fuse_a, f.lamp_fuse_a), has=f.has, meter=f.meter_label, meter_parts=True)
+        _comps(sb, f.comps, f.id, f.labels)
         # extra lines per breaker type: components.yaml `bom: [handle, din_rail, fuse_link]`
         if registry.bom_flag(f.type, "handle"):
             sb.add_rule(ACC, r["mccb_handle"], tag=f.id, rating_a=f.rating_a)

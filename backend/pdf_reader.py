@@ -321,16 +321,17 @@ def _load_type(text: str) -> str:
 # ------------------------------------------------------------------ matching parts to breakers
 
 def _owner(lab: Label, breakers: list[Breaker], incomers: set[int], dy_max: float,
-           both_sides: bool = False) -> Breaker | None:
+           both_sides: bool = False, left_edge: bool = False) -> Breaker | None:
     """Breaker of the column this extra sits in: extras sit left of their breaker's label
-    (a surge arrester may also sit right of the line, so `both_sides`)."""
+    (a surge arrester may also sit right of the line, so `both_sides`). left_edge: measure from the
+    label's left edge, not its centre (a user component's "63A SDU" starts at the line and runs right)."""
     best, best_d = None, 0.0
     for b in breakers:
         if b.label.page != lab.page:
             continue
         size = b.label.size
         reach = (20 if id(b) in incomers else 10) * size
-        dx = b.label.x0 - lab.xc
+        dx = b.label.x0 - (lab.x0 if left_edge else lab.xc)
         if both_sides and dx < 0:
             dx = lab.x0 - b.label.x0  # text to the right: measure from its left edge
         dy = abs(b.label.yc - lab.yc)
@@ -597,7 +598,7 @@ def _build(labels: list[Label], all_text: list[str], page_meta: dict[str, str],
         if _pick_incomer(left) and _pick_incomer(right):
             sides = [left, right]
         else:
-            notes.append("A bus coupler was found but not two incomers, so it is read as one busbar.")
+            notes.append("A bus coupler was found but not two Incoming breakers, so it is read as one busbar.")
             coupler.coupler = False
             coupler = None
     incomers = [inc for side in sides if (inc := _pick_incomer(side))]
@@ -613,11 +614,13 @@ def _build(labels: list[Label], all_text: list[str], page_meta: dict[str, str],
         if _looks_like_unknown_device(text) and text not in unrecognized:
             unrecognized.append(text)
         reg = registry.get()
-        tags = {k for k in FEEDER_TAGS if reg.drawing_tag(text, k)}
+        user = set(reg.user_extras_in(text, drawing=True))
+        tags = {k for k in FEEDER_TAGS if reg.drawing_tag(text, k)} | user
         av = reg.drawing_tag(text, "AV")
         spd = reg.drawing_tag(text, "SPD")
         if tags or av or spd:
-            owner = _owner(lab, incomers + feeders, inc_ids, 35, both_sides=spd and not (tags or av))
+            owner = _owner(lab, incomers + feeders, inc_ids, 35, both_sides=spd and not (tags or av),
+                           left_edge=bool(user) and tags == user and not (av or spd))
             if owner is not None:
                 owner.extras |= tags
                 if av:
@@ -655,7 +658,7 @@ def _build(labels: list[Label], all_text: list[str], page_meta: dict[str, str],
     busbars = [{"id": bid, "rating_a": bus_rating(side, _pick_incomer(side)), "material": material,
                 "neutral": neutral} for bid, side in zip(bus_ids, sides)]
     if not bus_labels:
-        notes.append("No busbar text was found, so the busbar rating is taken from the incomer.")
+        notes.append("No busbar text was found, so the busbar rating is taken from the Incoming.")
 
     # CT ratio for each incomer: the CT text nearest to it, preferring one that matches its rating
     def incomer_ct(inc: Breaker) -> str:
@@ -679,11 +682,12 @@ def _build(labels: list[Label], all_text: list[str], page_meta: dict[str, str],
     for inc, bid, side in zip(incomers, bus_ids, sides):
         e = inc.extras
         kind = inc.kind if inc.kind in incomer_breakers else ("MCCB" if inc.kind in feeder_types else inc.kind)
-        sections.append({"id": sec_id(), "type": "INCOMER", "name": "Main Incomer" if len(incomers) == 1
-                         else f"Incomer {bid}", "busbar_section": bid,
+        sections.append({"id": sec_id(), "type": "INCOMER", "name": "Main Incoming" if len(incomers) == 1
+                         else f"Incoming {bid}", "busbar_section": bid,
                          "params": {"breaker": kind, "rating_a": inc.rating, "trip_a": inc.trip, "poles": inc.poles,
                                     "ct_ratio": incomer_ct(inc), "mfm": "METERING" in e, "av_meters": "AV" in e,
-                                    "lamps": "LAMPS" in e, "spd": "SPD" in e, "protection": "PROTECTION" in e}})
+                                    "lamps": "LAMPS" in e, "spd": "SPD" in e, "protection": "PROTECTION" in e,
+                                    "extras": sorted(e & set(registry.get().user_extras))}})
     if coupler is not None:
         sections.append({"id": sec_id(), "type": "BUS_COUPLER", "name": "Bus Coupler", "busbar_section": "BS1",
                          "params": {"breaker": "ACB" if coupler.kind == "ACB" else "MCCB", "rating_a": coupler.rating,
@@ -699,7 +703,7 @@ def _build(labels: list[Label], all_text: list[str], page_meta: dict[str, str],
                 n_feeder += 1
                 chunk.append({"id": f"F{n_feeder}", "type": b.kind, "rating_a": b.rating, "trip_a": b.trip,
                               "poles": b.poles, "load_name": b.load or "Load", "load_type": b.load_type,
-                              "extras": sorted(b.extras & set(FEEDER_TAGS))})
+                              "extras": sorted(b.extras & {*FEEDER_TAGS, *registry.get().user_extras})})
             name = "Outgoing Feeders" if len(sides) == 1 else f"Feeders {bid}"
             if start:
                 name += f" ({start // MAX_DEVICES + 1})"
@@ -714,7 +718,7 @@ def _build(labels: list[Label], all_text: list[str], page_meta: dict[str, str],
     sections.append({"id": sec_id(), "type": "OTHER", "name": "Other", "busbar_section": "BS1", "params": {}})
 
     if not incomers:
-        notes.append("No incomer was found in the PDF text.")
+        notes.append("No Incoming was found in the PDF text.")
     unknown = sorted({b.kind for b in feeders if b.kind not in feeder_types})
     if unknown:
         notes.append(f"Breaker types not in the app's list were kept as typed: {', '.join(unknown)}.")
@@ -738,7 +742,7 @@ def _build(labels: list[Label], all_text: list[str], page_meta: dict[str, str],
     except ValidationError as e:
         log.warning("PDF text gave an invalid SLD: %s", e)
         return None
-    notes.insert(0, f"Read from the PDF text: {len(incomers)} incomer(s), {len(feeders)} feeder(s), "
+    notes.insert(0, f"Read from the PDF text: {len(incomers)} Incoming, {len(feeders)} feeder(s), "
                     f"{len(motors)} motor(s){', 1 bus coupler' if coupler else ''}.")
     return sld, notes
 
