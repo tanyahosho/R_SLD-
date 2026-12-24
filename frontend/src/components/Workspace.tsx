@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PanelModel } from '../describe'
-import type { BomRow, Checks, ExcelPanel, GenerateResult, PanelChoice, RowMark, SetView } from '../types'
+import type { BomRow, Checks, ExcelPanel, GenerateResult, PanelChoice, PanelRows, RowMark, SetView } from '../types'
 import { CheckPanel } from './CheckPanel'
 import { ExcelAll, ExcelSide, type RowRequest } from './ExcelSide'
 import { pickRegion, rowAt, type PanelKeys } from '../regions'
@@ -38,8 +38,8 @@ interface Props {
   drawView?: 'all' | 'one'
   onDrawView?: (v: 'all' | 'one') => void
   onOpenPanel?: (index: number) => void
-  /** All panels view: open this panel's rows to edit them, staying on all panels */
-  onEditPanel?: (index: number) => void
+  /** All panels view: the rows of one or more panels were edited there: draw them again, staying on all panels */
+  onExcelUpdateAll?: (changes: PanelRows[]) => void
   onRedrawSet?: () => void
   /** Every drawing made in this chat, the one on screen marked: an earlier one opens again with its Excel */
   drawings?: { n: number; label: string; current: boolean }[]
@@ -155,7 +155,7 @@ function DrawingZoom({ url, name, regions, hot = [], picked = [], links, onPickR
 
 export function Workspace({
   tab, onTab, model, result, warnings, checks, applyFixes, busy, onToggleFixes, onApplyNow, excel, excelFile = '', onExcelUpdate, onExcelUndo,
-  set, panels = [], excelAll = [], drawView = 'one', onDrawView, onOpenPanel, onEditPanel, onRedrawSet, drawings = [], onOpenDrawing,
+  set, panels = [], excelAll = [], drawView = 'one', onDrawView, onOpenPanel, onExcelUpdateAll, onRedrawSet, drawings = [], onOpenDrawing,
 }: Props) {
   const has = Boolean(result?.ok)
   const [hideExcel, setHideExcel] = useState(false)
@@ -183,24 +183,6 @@ export function Workspace({
   // All panels: the whole uploaded Excel beside the pages
   const canAll = showSet && excelAll.some((p) => p.source)
   const allSplit = canAll && !hideExcel
-  // All panels: one panel's rows open to edit (Edit beside its name in Your Excel); back to all rows once it is redrawn
-  const [editName, setEditName] = useState<string | null>(null)
-  const editFrom = useRef<ExcelPanel | null>(null)
-  useEffect(() => {
-    if (!showSet) { setEditName(null); return }
-    if (!editName || excel?.name !== editName) return
-    if (editFrom.current === null) editFrom.current = excel
-    else if (excel !== editFrom.current) { setEditName(null); editFrom.current = null }   // drawn again from the edited rows
-  }, [showSet, editName, excel])
-  const startEdit = (i: number) => {
-    const p = excelAll[i]
-    if (!p?.source || busy) return
-    editFrom.current = excel?.name === p.name ? excel : null
-    setEditName(p.name)
-    setHideExcel(false)
-    if (excel?.name !== p.name) onEditPanel?.(i)   // its rows (and drawing) are fetched first
-  }
-  const allEdit = allSplit && editName !== null && excel?.name === editName && Boolean(excel?.source)
   // a drawing made from an Excel BOM: its BOM is the Excel shown beside it, so no BOM tab (prompt drawings keep it)
   const bomOff = !has || Boolean(excel?.source)
   useEffect(() => { if (tab === 'bom' && bomOff && has) onTab('drawing') }, [tab, bomOff, has, onTab])
@@ -291,11 +273,7 @@ export function Workspace({
         {allSplit && (
           <ExcelAll panels={excelAll} file={excelFile} busy={busy} onOpen={(i) => onOpenPanel?.(i)}
             onHover={hoverAll} onPick={pickAll} select={select} onUndo={onExcelUndo}
-            onEdit={onExcelUpdate && onEditPanel ? startEdit : undefined}
-            opening={editName && !allEdit ? editName : null}
-            edit={allEdit && excel && onExcelUpdate
-              ? { panel: excel, onUpdate: onExcelUpdate, onCancel: () => { setEditName(null); editFrom.current = null } }
-              : null} />
+            onUpdate={onExcelUpdateAll} />
         )}
       </div>
     </section>

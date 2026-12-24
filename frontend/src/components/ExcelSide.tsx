@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ExcelPanel, RowMark } from '../types'
+import type { ExcelPanel, PanelRows, RowMark } from '../types'
 import { toApp } from '../uiZoom'
 
 const NUM = /^-?\d+(?:[.,]\d+)?$/
@@ -38,7 +38,7 @@ function useRowEditor(panel: ExcelPanel | null) {
   // the cell being typed in ("row:col"): keys typed in one cell make one undo step; reset on focus
   const typing = useRef('')
   // the row just added (Add row / +): it is brought into view and its first cell focused
-  const added = useRef<number | null>(null)
+  const added = useRef<string | null>(null)
   // another panel, or this one drawn again: its rows as they are now
   useEffect(() => {
     setRows(fromSource(panel))
@@ -75,28 +75,108 @@ function useRowEditor(panel: ExcelPanel | null) {
   const blank = (): Row => ({ cells: Array.from({ length: cols }, () => ''), mark: 'new', orig: null })
   const addAfter = (ri: number) => {
     typing.current = ''
-    added.current = ri + 1
+    added.current = String(ri + 1)
     change([...rows.slice(0, ri + 1), blank(), ...rows.slice(ri + 1)])
   }
   const remove = (ri: number) => { typing.current = ''; change(rows.filter((_, i) => i !== ri)) }
   return { rows, cols, dirty: past.length > 0, undo, reset, setCell, addAfter, remove, typing, added }
 }
-type Editor = ReturnType<typeof useRowEditor>
+
+/** The rows of one panel as the inputs see them (one panel on its own, or one panel of All panels) */
+interface Editor {
+  rows: Row[]
+  cols: number
+  dirty: boolean
+  undo: () => void
+  setCell: (ri: number, ci: number, v: string) => void
+  addAfter: (ri: number) => void
+  remove: (ri: number) => void
+  typing: React.MutableRefObject<string>
+}
+
+type RowMap = Record<string, Row[]>
+
+/** The panels that can be edited in All panels (a panel too long to show whole cannot) */
+const sourceMap = (panels: ExcelPanel[]): RowMap =>
+  Object.fromEntries(panels.filter((p) => p.source && !p.source.more).map((p) => [p.name, fromSource(p)]))
+
+/** All panels in edit mode: the rows of every panel can be changed, one Undo for all of them.
+ *  The panels changed are the ones whose rows are not the rows they started from. */
+function useAllEditor() {
+  const [base, setBase] = useState<RowMap | null>(null)
+  const [rows, setRows] = useState<RowMap>({})
+  const [past, setPast] = useState<RowMap[]>([])
+  // the cell being typed in ("panel|row:col"): keys typed in one cell make one undo step
+  const typing = useRef('')
+  // the row just added: its data-row id ("panel index:row"), brought into view and focused
+  const added = useRef<string | null>(null)
+  const start = (panels: ExcelPanel[]) => {
+    const m = sourceMap(panels)
+    setBase(m)
+    setRows(m)
+    setPast([])
+    typing.current = ''
+  }
+  const clear = () => {
+    setBase(null)
+    setRows({})
+    setPast([])
+    typing.current = ''
+  }
+  const change = (next: RowMap) => {
+    setPast((p) => [...p.slice(-(UNDO_MAX - 1)), rows])
+    setRows(next)
+  }
+  const undo = () => {
+    const prev = past[past.length - 1]
+    if (!prev) return
+    typing.current = ''
+    setRows(prev)
+    setPast(past.slice(0, -1))
+  }
+  const changed = base ? Object.keys(rows).filter((n) => rows[n] !== base[n]) : []
+  /** the editor of one panel (index: its place in panels), or null when it is not being edited */
+  const of = (p: ExcelPanel, index: number): Editor | null => {
+    const list = rows[p.name]
+    if (!list) return null
+    const cols = Math.max(p.source?.header.length ?? 0, ...list.map((r) => r.cells.length), 1)
+    const put = (next: Row[]) => ({ ...rows, [p.name]: next })
+    return {
+      rows: list, cols, dirty: past.length > 0, undo, typing,
+      setCell: (ri, ci, v) => {
+        const next = list.map((r, i) => (i === ri
+          ? { ...r, cells: Array.from({ length: cols }, (_, j) => (j === ci ? v : r.cells[j] ?? '')), mark: (r.mark || 'changed') as RowMark }
+          : r))
+        const key = `${p.name}|${ri}:${ci}`
+        if (past.length && typing.current === key) setRows(put(next))
+        else change(put(next))
+        typing.current = key
+      },
+      addAfter: (ri) => {
+        typing.current = ''
+        added.current = `${index}:${ri + 1}`
+        const blank: Row = { cells: Array.from({ length: cols }, () => ''), mark: 'new', orig: null }
+        change(put([...list.slice(0, ri + 1), blank, ...list.slice(ri + 1)]))
+      },
+      remove: (ri) => { typing.current = ''; change(put(list.filter((_, i) => i !== ri))) },
+    }
+  }
+  return { on: base !== null, rows, dirty: past.length > 0, changed, start, clear, of, added }
+}
 
 /** A row was just added: scroll it into the middle of the box and put the cursor in its first cell,
- *  so the user can type straight away without scrolling to it. idOf: the row's data-row id. */
-function useFocusAdded(ed: Editor, box: React.RefObject<HTMLDivElement | null>, idOf: (ri: number) => string) {
+ *  so the user can type straight away without scrolling to it. added: the row's data-row id. */
+function useFocusAdded(added: React.MutableRefObject<string | null>, rows: unknown, box: React.RefObject<HTMLDivElement | null>) {
   useLayoutEffect(() => {
-    const ri = ed.added.current
-    if (ri === null) return
-    ed.added.current = null
-    const id = idOf(ri)
+    const id = added.current
+    if (id === null) return
+    added.current = null
     const tr = box.current?.querySelector<HTMLElement>(`tr[data-row="${id}"]`)
     if (!tr) return
     tr.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true })
     showRow(box.current, id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ed.rows])
+  }, [rows])
 }
 
 /** One row's cells as inputs, then its + / × buttons. Focusing a cell picks the row (its part is marked). */
@@ -132,19 +212,20 @@ function EditCells({ ed, ri, cols, header, busy, onEnter, onFocusRow }: {
 }
 
 /** Update drawing / Add row / Undo / Cancel, over the rows being edited */
-function EditBar({ ed, busy, name, onUpdate, onCancel }: {
-  ed: Editor; busy: boolean; name?: string; onUpdate: () => void; onCancel: () => void
+function EditBar({ ed, busy, label, addTo, onUpdate, onCancel }: {
+  ed: Editor; busy: boolean; label?: string; addTo?: string; onUpdate: () => void; onCancel: () => void
 }) {
   return (
     <div className="xl-bar">
-      <button className="btn btn-small" disabled={busy || !ed.dirty} onClick={onUpdate} title="Draw this panel again from these rows (Enter)">
+      <button className="btn btn-small" disabled={busy || !ed.dirty} onClick={onUpdate} title="Draw the drawing again from these rows (Enter)">
         Update drawing
       </button>
-      <button className="btn btn-quiet btn-small" disabled={busy} onClick={() => ed.addAfter(ed.rows.length - 1)}>Add row</button>
+      <button className="btn btn-quiet btn-small" disabled={busy} onClick={() => ed.addAfter(ed.rows.length - 1)}
+        title={addTo ? `Add a row at the end of ${addTo}` : undefined}>Add row</button>
       <button className="btn btn-quiet btn-small" disabled={busy || !ed.dirty} onClick={ed.undo} title="Undo the last change (Ctrl+Z)">
         Undo
       </button>
-      {name && <span className="xl-bar-name">Editing {name}</span>}
+      {label && <span className="xl-bar-name">{label}</span>}
       <span className="spacer" />
       <button className="link-btn" disabled={busy} onClick={onCancel} title="Leave edit mode and drop the changes">Cancel</button>
     </div>
@@ -226,7 +307,7 @@ export function ExcelSide({ panel, file, busy, onUpdate, onUndoEdit, onHover, on
   useEffect(() => { pickedRef.current = picked }, [picked])
   const box = useRef<HTMLDivElement>(null)
   const place = useKeepPlace(box)
-  useFocusAdded(ed, box, String)
+  useFocusAdded(ed.added, ed.rows, box)
   const shownName = useRef(panel.name)
   // another panel: out of edit mode, nothing picked. This panel drawn again (Update drawing): the row
   // picked stays picked, with its parts marked on the new drawing.
@@ -355,9 +436,10 @@ export function ExcelSide({ panel, file, busy, onUpdate, onUndoEdit, onHover, on
   )
 }
 
-/** All panels view: the whole uploaded Excel, one block of rows per panel under its name. Edit beside a
- *  panel's name turns that panel's rows into inputs right where they are; the other panels stay as they are. */
-export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, onPick, edit, opening, select }: {
+/** All panels view: the whole uploaded Excel, one block of rows per panel under its name. Edit in the header
+ *  turns the rows of every panel into inputs right where they are, so any panel can be changed; Update drawing
+ *  draws again every panel that was changed. */
+export function ExcelAll({ panels, file, busy, onOpen, onUpdate, onUndo, onHover, onPick, select }: {
   panels: ExcelPanel[]
   /** undo the last change to the rows (Update drawing, or made in the chat): rows and drawing as before */
   onUndo?: () => void
@@ -365,33 +447,35 @@ export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, 
   busy: boolean
   /** open this panel (its index in panels) on its own */
   onOpen?: (index: number) => void
-  /** edit this panel's rows here, staying on all panels */
-  onEdit?: (index: number) => void
+  /** the rows edited here: every panel changed, drawn again (staying on all panels) */
+  onUpdate?: (changes: PanelRows[]) => void
   /** The pointer is on a row of a panel: the parts of the drawing it made ([] when it leaves) */
   onHover?: (panel: string, keys: string[]) => void
   /** A row was clicked: keep its parts highlighted and zoom to them ([] to clear) */
   onPick?: (panel: string, keys: string[]) => void
-  /** the panel whose rows are being edited (null: none) */
-  edit?: { panel: ExcelPanel; onUpdate: (header: string[], rows: string[][], marks: RowMark[], basis: (string[] | null)[]) => void; onCancel: () => void } | null
-  /** a panel's Edit was clicked and its rows are being opened */
-  opening?: string | null
   /** a part clicked on the drawing: pick its row and bring it into view */
   select?: RowRequest | null
 }) {
   const [picked, setPicked] = useState<string | null>(null)   // "panel index:row"
   const box = useRef<HTMLDivElement>(null)
   const place = useKeepPlace(box)
-  const ed = useRowEditor(edit?.panel ?? null)
-  const editName = edit?.panel.name ?? null
-  useFocusAdded(ed, box, (ri) => `${panels.findIndex((p) => p.name === editName)}:${ri}`)
+  const ed = useAllEditor()
+  const editing = ed.on
+  useFocusAdded(ed.added, ed.rows, box)
   useEffect(() => () => onHover?.('', []), [onHover])
   useEffect(() => () => onPick?.('', []), [onPick])
+  // the panels drawn again (rows updated, or a change undone): out of edit mode, the rows as they are now
+  useEffect(() => {
+    if (ed.on) ed.clear()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panels])
   const { restore } = place
-  useLayoutEffect(() => { if (editName) restore() }, [editName, restore])
+  useLayoutEffect(() => { if (editing) restore() }, [editing, restore])
   const keysOf = (index: number, ri: number) => {
     const p = panels[index]
     if (!p) return []
-    const o = p.name === editName ? ed.rows[ri]?.orig : ri
+    const list = ed.rows[p.name]
+    const o = list ? list[ri]?.orig : ri
     return o === null || o === undefined ? [] : p.links?.[String(o)] ?? []
   }
   // the panels drawn again (rows updated): the row picked keeps its parts marked on the new drawing
@@ -407,7 +491,8 @@ export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, 
     if (!select) return
     const index = panels.findIndex((p) => p.name === select.panel)
     if (index < 0) return
-    const ri = select.panel === editName ? ed.rows.findIndex((r) => r.orig === select.row) : select.row
+    const list = ed.rows[select.panel]
+    const ri = list ? list.findIndex((r) => r.orig === select.row) : select.row
     if (ri < 0) return
     const id = `${index}:${ri}`
     setPicked(id)
@@ -416,7 +501,7 @@ export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [select?.n])
   const shown = panels.map((p, index) => ({ p, index })).filter(({ p }) => p.source)
-  // the panel in view: the one whose name row was last scrolled past (the one Edit in the header opens)
+  // the panel in view: the one whose name row was last scrolled past (Add row adds to it when no row is picked)
   const [inView, setInView] = useState<number | null>(null)
   const trackView = useCallback(() => {
     const el = box.current
@@ -432,10 +517,16 @@ export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, 
   if (!shown.length) return null
   const first = shown[0].p.source!
   const cols = Math.max(1, ...shown.map(({ p }) => Math.max(p.source!.header.length, ...p.source!.rows.map((r) => r.length))),
-    editName ? ed.cols : 1)
+    ...Object.values(ed.rows).flatMap((list) => list.map((r) => r.cells.length)))
   const sameHead = (h: string[]) => h.length === first.header.length && h.every((c, i) => c === first.header[i])
   const total = shown.reduce((n, { p }) => n + p.source!.rows.length, 0)
   const sheets = [...new Set(shown.map(({ p }) => p.source!.sheet))]
+  // a panel too long to show whole cannot be edited here; every other panel can
+  const editable = shown.filter(({ p }) => !p.source!.more)
+  // Add row: at the end of the panel of the row picked, else of the panel in view
+  const pickedIndex = picked ? Number(picked.split(':')[0]) : null
+  const target = [pickedIndex, inView].map((i) => editable.find((x) => x.index === i)).find(Boolean) ?? editable[0]
+  const targetEd = editing && target ? ed.of(target.p, target.index) : null
   const headRow = (h: string[]) => (
     <tr className="xl-all-head">
       <th className="xl-rn" aria-label="Row number" />
@@ -449,15 +540,21 @@ export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, 
     setPicked(again ? null : id)
     onPick?.(panels[index].name, again ? [] : keysOf(index, ri))
   }
-  const startEdit = (index: number) => {
-    // the panel's name row stays where it is on screen while its rows turn into inputs
-    place.mark(`name-${index}`, false)
-    onEdit?.(index)
+  const startEdit = () => {
+    if (busy || !editable.length) return
+    // the row picked (else the row at the top) stays where it is on screen while the rows turn into inputs
+    place.mark(picked, picked !== null)
+    ed.start(panels)
   }
   const update = () => {
-    if (!edit || busy || !ed.dirty) return
-    edit.onUpdate(edit.panel.source?.header ?? [], ed.rows.map((r) => r.cells), ed.rows.map((r) => r.mark), basisOf(edit.panel, ed.rows))
+    if (!onUpdate || busy || !ed.dirty) return
+    const changes: PanelRows[] = panels.filter((p) => ed.changed.includes(p.name)).map((p) => {
+      const list = ed.rows[p.name]
+      return { name: p.name, header: p.source?.header ?? [], rows: list.map((r) => r.cells), marks: list.map((r) => r.mark), basis: basisOf(p, list) }
+    })
+    if (changes.length) onUpdate(changes)
   }
+  const nChanged = ed.changed.length
   return (
     <aside className="xl-side" aria-label="Your Excel: all panels">
       <header className="xl-head">
@@ -467,39 +564,37 @@ export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, 
             {file ? `${file} · ` : ''}{sheets.length === 1 ? `sheet ${sheets[0]}` : `${sheets.length} sheets`} · {shown.length} panels · {total} rows
           </p>
         </div>
-        {!edit && (onEdit || onUndo) && (() => {
-          // one Edit for the whole sheet, fixed in the header: it edits the panel scrolled into view
-          const target = shown.find(({ index }) => index === inView) ?? shown[0]
-          const tooLong = Boolean(target.p.source!.more)
-          return (
-            <div className="xl-head-actions">
-              {onUndo && (
-                <button className="btn btn-quiet btn-small" disabled={busy} onClick={onUndo}
-                  title="Undo the last change to the rows (made here or in the chat) and draw them as before">
-                  Undo change
-                </button>
-              )}
-              {onEdit && (
-              <button className="btn btn-quiet btn-small xl-head-edit" disabled={busy || tooLong} onClick={() => startEdit(target.index)}
-                title={tooLong ? 'This panel is too long to edit here: change the Excel file and upload it again'
-                  : `Edit the rows of ${target.p.name} here. Scroll to another panel to edit that one.`}>
-                {opening === target.p.name ? 'Opening…' : <>Edit <b>{target.p.name}</b></>}
+        {!editing && (onUpdate || onUndo) && (
+          <div className="xl-head-actions">
+            {onUndo && (
+              <button className="btn btn-quiet btn-small" disabled={busy} onClick={onUndo}
+                title="Undo the last change to the rows (made here or in the chat) and draw them as before">
+                Undo change
               </button>
-              )}
-            </div>
-          )
-        })()}
+            )}
+            {onUpdate && (
+              <button className="btn btn-quiet btn-small" disabled={busy || !editable.length} onClick={startEdit}
+                title={editable.length ? 'Edit the rows of any panel here'
+                  : 'These panels are too long to edit here: change the Excel file and upload it again'}>
+                Edit
+              </button>
+            )}
+          </div>
+        )}
       </header>
-      {edit && <EditBar ed={ed} busy={busy} name={edit.panel.name} onUpdate={update} onCancel={() => { ed.reset(); edit.onCancel() }} />}
+      {targetEd && (
+        <EditBar ed={targetEd} busy={busy} addTo={target!.p.name} onUpdate={update} onCancel={ed.clear}
+          label={nChanged ? `Editing all panels · ${nChanged} changed` : 'Editing all panels'} />
+      )}
       <div className="xl-scroll" ref={box} onMouseLeave={() => onHover?.('', [])} onScroll={trackView}>
-        <table className={`xl-table ${edit ? 'xl-all-editing' : ''}`}>
+        <table className={`xl-table ${editing ? 'xl-all-editing' : ''}`}>
           {first.header.length > 0 && <thead>{headRow(first.header)}</thead>}
           {shown.map(({ p, index }) => {
             const src = p.source!
-            const editing = p.name === editName
-            const rows = editing ? ed.rows.map((r) => r.cells) : src.rows
+            const pe = ed.of(p, index)
+            const rows = pe ? pe.rows.map((r) => r.cells) : src.rows
             return (
-              <tbody key={index} className={`xl-all-panel ${editing ? 'xl-edit' : ''}`}>
+              <tbody key={index} className={`xl-all-panel ${pe ? 'xl-edit' : ''}`}>
                 <tr className="xl-all-name" data-row={`name-${index}`}>
                   <th colSpan={cols + 1} scope="rowgroup">
                     {onOpen && !p.error ? (
@@ -507,27 +602,28 @@ export function ExcelAll({ panels, file, busy, onOpen, onEdit, onUndo, onHover, 
                         {p.name}
                       </button>
                     ) : p.name}
-                    <span>{rows.length} rows{src.more ? `, ${src.more} more not shown` : ''}{p.error ? ', not drawn' : ''}</span>
-                    {editing && <span className="xl-all-editing-tag">Editing</span>}
+                    <span>{rows.length} rows{src.more ? `, ${src.more} more not shown` : ''}{p.error ? ', not drawn' : ''}
+                      {editing && !pe ? ', too long to edit here' : ''}</span>
+                    {ed.changed.includes(p.name) && <span className="xl-all-editing-tag">Edited</span>}
                   </th>
                 </tr>
                 {src.header.length > 0 && !sameHead(src.header) && headRow(src.header)}
                 {rows.map((r, ri) => {
                   const keys = keysOf(index, ri)
                   const id = `${index}:${ri}`
-                  const mark = editing ? ed.rows[ri].mark : src.marks?.[ri]
-                  const undrawn = !editing && Boolean(r.some((c) => c.trim())) && !keys.length
-                  const why = editing && ed.dirty ? null : missingOf(p, r, keys.length > 0)
+                  const mark = pe ? pe.rows[ri].mark : src.marks?.[ri]
+                  const undrawn = !pe && Boolean(r.some((c) => c.trim())) && !keys.length
+                  const why = pe && ed.dirty ? null : missingOf(p, r, keys.length > 0)
                   return (
                     <tr key={ri} data-row={id} className={[mark ? `xl-row-${mark}` : '', picked === id ? 'xl-row-picked' : '',
                         why || undrawn ? 'xl-row-undrawn' : ''].join(' ').trim() || undefined}
                       title={why ? `${why}. Write it the way the Components list names it, then Update drawing.`
                         : undrawn ? 'Not on the drawing: this part is not drawn, so nothing is marked' : undefined}
                       onMouseEnter={() => onHover?.(p.name, keys)}
-                      onClick={() => { if (!editing) pick(index, ri) }}>
-                      <td className="xl-rn" onClick={() => { if (editing) pick(index, ri) }}>{ri + 1}</td>
-                      {editing
-                        ? <EditCells ed={ed} ri={ri} cols={cols} header={src.header} busy={busy} onEnter={update}
+                      onClick={() => { if (!pe) pick(index, ri) }}>
+                      <td className="xl-rn" onClick={() => { if (pe) pick(index, ri) }}>{ri + 1}</td>
+                      {pe
+                        ? <EditCells ed={pe} ri={ri} cols={cols} header={src.header} busy={busy} onEnter={update}
                             onFocusRow={(i) => pick(index, i, false)} />
                         : Array.from({ length: cols }, (_, i) => {
                           const v = r[i] ?? ''

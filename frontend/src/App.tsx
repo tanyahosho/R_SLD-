@@ -12,7 +12,7 @@ import { alertBox, confirmBox } from './components/ConfirmBox'
 import { ComponentsDialog } from './components/ComponentsDialog'
 import { Workspace, type TabId } from './components/Workspace'
 import { fromSld, fromWizard, setBuiltinZct, setExtraNames } from './describe'
-import type { AppConfig, Checks, EarlierDrawing, ExcelPanel, GenerateResult, Message, Primitive, RowMark, SavedExcel, SetView, Sld, Step, WizardState } from './types'
+import type { AppConfig, Checks, EarlierDrawing, ExcelPanel, GenerateResult, Message, PanelRows, Primitive, RowMark, SavedExcel, SetView, Sld, Step, WizardState } from './types'
 
 type Mode = 'guided' | 'quick' | 'compare' | 'pdf'
 interface Wiz { state: WizardState; step: Step }
@@ -53,7 +53,8 @@ export default function App() {
   // the Excel panel on screen: its uploaded rows are shown beside the drawing (null: drawing not from an Excel)
   const [excelOpen, setExcelOpen] = useState<ExcelPanel | null>(null)
   /** Excel edits that can be undone (chat or table): the panel and drawing as they were before each one */
-  const [excelUndo, setExcelUndo] = useState<{ panel: ExcelPanel; result: GenerateResult | null; page: string }[]>([])
+  // others: more panels changed in the same edit (All panels); open: the panel open before it, when it was another one
+  const [excelUndo, setExcelUndo] = useState<{ panel: ExcelPanel; result: GenerateResult | null; page: string; others?: ExcelPanel[]; open?: ExcelPanel | null }[]>([])
   const [excelFile, setExcelFile] = useState('')
   // every panel of the Excel drawn together, shown in the Drawing section (not in the chat)
   const [setView, setSetView] = useState<SetView | null>(null)
@@ -639,18 +640,67 @@ export default function App() {
     }
   }
 
+  /** All panels: the rows of one or more panels were edited beside the pages. Each panel changed is read again;
+   *  only when all of them can be drawn are they kept, and the panels are drawn together again. A panel that
+   *  cannot be drawn says so, and the edited rows stay on screen to fix them. */
+  const updateExcelAll = async (changes: PanelRows[]) => {
+    if (busy || !changes.length) return
+    setBusy(true)
+    setSilent(true)
+    try {
+      let all = excelPanels
+      const before: ExcelPanel[] = []
+      let last: { panel: ExcelPanel; result: GenerateResult } | null = null
+      for (const c of changes) {
+        const p = all.find((x) => x.name === c.name)
+        if (!p?.source) continue
+        const out = await api.excelRows(p.name, p.source.sheet, c.header, c.rows, pageOverride, c.basis)
+        if (out.panel.error || !out.result) {
+          push({ role: 'assistant', tone: 'error', text: `${p.name}: ${out.panel.error ?? 'it could not be drawn.'}` })
+          return
+        }
+        if (!out.result.ok) {   // nothing is kept: the edited rows stay on screen, the problems are listed in Checks
+          applyResult(out.result, '')
+          return
+        }
+        const next: ExcelPanel = out.panel.source ? { ...out.panel, source: { ...out.panel.source, marks: c.marks } } : out.panel
+        before.push(p)
+        all = all.map((x) => (x.name === p.name ? next : x))
+        last = { panel: next, result: out.result }
+      }
+      if (!last) return
+      const together = drawView === 'all' && setView && all.filter((x) => x.sld).length > 1
+      const set = together ? await api.drawSet(all.filter((x) => x.sld).map((x) => x.sld as Sld), pageOverride, excelName) : null
+      const names = before.map((p) => p.name).join(', ')
+      setExcelUndo((u) => [...u.slice(-29), { panel: before[0], others: before.slice(1), open: excelOpen, result, page: pageOverride }])
+      setExcelPanels(all)
+      setExcelOpen(last.panel)
+      applyResult(last.result, `${names} updated.`, 'edit', true)
+      if (set) showSet(set)
+      else setDrawView('one')
+      notify('Drawing updated', `${names} ${before.length === 1 ? 'is' : 'are'} redrawn with your changes.`)
+    } catch (e) {
+      fail(e)
+    } finally {
+      setBusy(false)
+      setSilent(false)
+    }
+  }
+
   /** Undo the last Excel edit (made in the chat or in the table): its rows and drawing come back as they were. */
   const undoExcel = async () => {
     const last = excelUndo[excelUndo.length - 1]
     if (busy || !last) return
     setExcelUndo((u) => u.slice(0, -1))
-    const all = excelPanels.map((x) => (x.name === last.panel.name ? last.panel : x))
+    const back = [last.panel, ...(last.others ?? [])]
+    const all = excelPanels.map((x) => back.find((b) => b.name === x.name) ?? x)
+    const names = back.map((p) => p.name).join(', ')
     setExcelPanels(all)
-    setExcelOpen(last.panel)
+    setExcelOpen(last.open !== undefined ? last.open : last.panel)
     setPageOverride(last.page)
     // a button beside the Excel rows: nothing in the chat, the rows and drawing just come back
-    if (last.result?.ok) applyResult(last.result, `${last.panel.name}: last change undone.`, 'edit', true)
-    notify('Change undone', `${last.panel.name} is back to how it was before your last change.`)
+    if (last.result?.ok) applyResult(last.result, `${names}: last change undone.`, 'edit', true)
+    notify('Change undone', `${names} ${back.length === 1 ? 'is' : 'are'} back to how ${back.length === 1 ? 'it was' : 'they were'} before your last change.`)
     // on All panels: the panels are drawn together again, as they were before the change
     if (drawView === 'all' && setView && all.filter((x) => x.sld).length > 1) {
       setBusy(true)
@@ -980,7 +1030,7 @@ export default function App() {
           drawView={drawView}
           onDrawView={setDrawView}
           onOpenPanel={drawPanel}
-          onEditPanel={(i) => void drawPanel(i, true)}
+          onExcelUpdateAll={updateExcelAll}
           onRedrawSet={() => drawAll()}
           drawings={drawings}
           onOpenDrawing={openDrawing}

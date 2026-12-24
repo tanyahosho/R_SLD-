@@ -138,6 +138,9 @@ export interface ExcelSource {
 
 export type RowMark = '' | 'new' | 'changed'
 
+/** The edited rows of one panel (All panels: every panel changed is sent together) */
+export interface PanelRows { name: string; header: string[]; rows: string[][]; marks: RowMark[]; basis: (string[] | null)[] }
+
 export interface ExcelPanel {
   name: string
   sld: Sld | null
